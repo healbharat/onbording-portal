@@ -6,7 +6,7 @@ import {
   type OfferLetterData,
 } from '@workdesk/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Award, Ban, Download, Plus, RefreshCw, Send } from 'lucide-react';
+import { Award, Ban, Download, Eye, Plus, RefreshCw, Send } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent } from '@/components/ui/Card';
@@ -24,6 +24,9 @@ import { formatDate } from '@/lib/utils';
 export function OfferLettersPage() {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [previewOffer, setPreviewOffer] = React.useState<OfferLetterData | null>(null);
+  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
@@ -35,15 +38,15 @@ export function OfferLettersPage() {
     reportingManager: '',
     internshipStartDate: '',
     internshipEndDate: '',
-    duration: '6 Months',
+    duration: '3 Months',
     workingHours: '10:00 AM – 6:30 PM IST (Mon–Fri)',
     stipendType: 'UNPAID',
     stipendAmount: '',
     expiryDate: '',
     joiningInstructions: '',
     specialConditions: '',
-    authorizedSignatoryName: '',
-    authorizedSignatoryDesignation: 'Authorized Signatory',
+    authorizedSignatoryName: 'Neeta Sonawane',
+    authorizedSignatoryDesignation: 'Director, Heal Bharat Services LLP',
     approveBeforeIssue: true,
   });
 
@@ -55,15 +58,71 @@ export function OfferLettersPage() {
   const { data: candidates } = useQuery({
     queryKey: ['admin-candidates-brief'],
     queryFn: async () =>
-      (await apiRequest<Array<{ uid: string; candidateId: string; displayName: string }>>('/admin/candidates?limit=100')).data,
+      (await apiRequest<Array<{ uid: string; candidateId: string; displayName: string; email?: string }>>('/admin/candidates?limit=100')).data,
   });
+
+  const { data: selectedCandidateDetail } = useQuery({
+    queryKey: ['admin-candidate-for-offer', form.candidateUid],
+    enabled: Boolean(form.candidateUid),
+    queryFn: async () =>
+      (
+        await apiRequest<{
+          candidate: {
+            uid: string;
+            candidateId: string;
+            personalInformation?: { fullLegalName?: string; firstName?: string; lastName?: string; registeredEmail?: string };
+            administrativeInformation?: {
+              departmentName?: string;
+              batchName?: string;
+              reportingManager?: string;
+              internshipMode?: string;
+              internshipDuration?: string;
+              joiningDate?: string;
+              expectedEndDate?: string;
+            };
+          };
+        }>(`/admin/candidates/${form.candidateUid}`)
+      ).data.candidate,
+  });
+
+  React.useEffect(() => {
+    if (!selectedCandidateDetail) return;
+    const adminInfo = selectedCandidateDetail.administrativeInformation;
+    if (!adminInfo) return;
+    setForm((prev) => ({
+      ...prev,
+      reportingManager: adminInfo.reportingManager || prev.reportingManager,
+      internshipMode:
+        adminInfo.internshipMode && INTERNSHIP_MODES.includes(adminInfo.internshipMode as (typeof INTERNSHIP_MODES)[number])
+          ? adminInfo.internshipMode
+          : prev.internshipMode,
+      duration: adminInfo.internshipDuration || prev.duration,
+      internshipStartDate: adminInfo.joiningDate ? adminInfo.joiningDate.slice(0, 10) : prev.internshipStartDate,
+      internshipEndDate: adminInfo.expectedEndDate ? adminInfo.expectedEndDate.slice(0, 10) : prev.internshipEndDate,
+    }));
+  }, [selectedCandidateDetail]);
+
+  const openPreviewModal = async (offer: OfferLetterData) => {
+    setPreviewOffer(offer);
+    setPreviewUrl(null);
+    setPreviewLoading(true);
+    try {
+      const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${offer.id}/pdf`);
+      setPreviewUrl(url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load 6-page PDF preview');
+      setPreviewOffer(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setFeedback(null);
     try {
-      await apiRequest('/admin/offer-letters', {
+      const created = await apiRequest<OfferLetterData>('/admin/offer-letters', {
         method: 'POST',
         body: JSON.stringify({
           ...form,
@@ -71,8 +130,11 @@ export function OfferLettersPage() {
         }),
       });
       setCreateOpen(false);
-      setFeedback('Offer letter draft created and PDF generated.');
+      setFeedback('6-page Canva Offer Letter draft created. Review the preview before issuing.');
       await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
+      if (created.data) {
+        await openPreviewModal(created.data);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create offer letter');
     }
@@ -169,6 +231,10 @@ export function OfferLettersPage() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          <Button size="sm" variant="outline" onClick={() => void openPreviewModal(o)}>
+                            <Eye className="h-3.5 w-3.5" />
+                            Preview 6 Pages
+                          </Button>
                           <Button size="sm" variant="outline" onClick={() => void openPdf(o.id)}>
                             <Download className="h-3.5 w-3.5" />
                             PDF
@@ -233,6 +299,33 @@ export function OfferLettersPage() {
               ))}
             </Select>
           </div>
+          {selectedCandidateDetail && (
+            <div className="sm:col-span-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+              <p className="mb-1.5 font-semibold text-[#0F172A]">
+                Auto-Filled Candidate Details (Read-Only from Firestore Profile)
+              </p>
+              <div className="grid gap-1 sm:grid-cols-2 text-[#475569]">
+                <p>
+                  <span className="font-medium text-[#0F172A]">Name:</span>{' '}
+                  {selectedCandidateDetail.personalInformation?.fullLegalName ||
+                    `${selectedCandidateDetail.personalInformation?.firstName || ''} ${selectedCandidateDetail.personalInformation?.lastName || ''}`.trim() ||
+                    '—'}
+                </p>
+                <p>
+                  <span className="font-medium text-[#0F172A]">Candidate ID:</span>{' '}
+                  <span className="font-mono">{selectedCandidateDetail.candidateId}</span>
+                </p>
+                <p>
+                  <span className="font-medium text-[#0F172A]">Department:</span>{' '}
+                  {selectedCandidateDetail.administrativeInformation?.departmentName || 'General'}
+                </p>
+                <p>
+                  <span className="font-medium text-[#0F172A]">Batch:</span>{' '}
+                  {selectedCandidateDetail.administrativeInformation?.batchName || '—'}
+                </p>
+              </div>
+            </div>
+          )}
           <div>
             <label className="mb-1 block font-medium">Designation *</label>
             <Input
@@ -349,6 +442,14 @@ export function OfferLettersPage() {
             />
           </div>
           <div className="sm:col-span-2">
+            <label className="mb-1 block font-medium">Approved Additional Terms</label>
+            <Textarea
+              placeholder="Optional approved terms (original legal terms remain unchanged)"
+              value={form.specialConditions}
+              onChange={(e) => setForm((f) => ({ ...f, specialConditions: e.target.value }))}
+            />
+          </div>
+          <div className="sm:col-span-2">
             <label className="mb-1 block font-medium">Joining Instructions</label>
             <Textarea
               value={form.joiningInstructions}
@@ -360,10 +461,64 @@ export function OfferLettersPage() {
               Cancel
             </Button>
             <Button type="submit" variant="secondary">
-              Generate Offer PDF Draft
+              Generate &amp; Preview 6-Page Offer PDF
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(previewOffer)}
+        onClose={() => setPreviewOffer(null)}
+        title={
+          previewOffer
+            ? `6-Page Offer Letter Preview — ${previewOffer.offerReferenceNumber} (${previewOffer.candidateFullName})`
+            : 'Offer Letter Preview'
+        }
+        className="max-h-[92vh] max-w-4xl overflow-y-auto"
+      >
+        <div className="space-y-4">
+          {previewLoading ? (
+            <Skeleton className="h-[600px] w-full" />
+          ) : previewUrl ? (
+            <iframe
+              src={previewUrl}
+              title="6-Page Offer Letter Preview"
+              className="h-[600px] w-full rounded border border-[#E2E8F0]"
+            />
+          ) : null}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {previewUrl && (
+              <a
+                href={previewUrl}
+                download={`${previewOffer?.offerReferenceNumber || 'offer'}.pdf`}
+                className="inline-flex items-center gap-1.5 rounded border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download 6-Page PDF
+              </a>
+            )}
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" onClick={() => setPreviewOffer(null)}>
+                Close
+              </Button>
+              {previewOffer?.status === 'DRAFT' && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={async () => {
+                    const id = previewOffer.id;
+                    setPreviewOffer(null);
+                    await runAction(id, 'issue');
+                  }}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Issue Offer to Candidate
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
       </Dialog>
     </div>
   );

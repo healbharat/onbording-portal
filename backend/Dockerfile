@@ -23,6 +23,7 @@ COPY --from=builder /app/shared/package.json ./shared/
 COPY --from=builder /app/shared/dist ./shared/dist
 COPY --from=builder /app/backend/package.json ./backend/
 COPY --from=builder /app/backend/dist ./backend/dist
+COPY --from=builder /app/backend/assets ./backend/assets
 
 EXPOSE 5000
 CMD ["node", "backend/dist/server.js"]

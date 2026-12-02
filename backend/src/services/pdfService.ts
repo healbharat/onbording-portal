@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   CandidateAgreementRecord,
   CandidateRecord,
@@ -252,52 +255,206 @@ class PdfBuilder {
   }
 }
 
+function resolveCanvaTemplatePath(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(currentDir, '../../assets/canva-offer-template.pdf'),
+    path.resolve(process.cwd(), 'assets/canva-offer-template.pdf'),
+    path.resolve(process.cwd(), 'backend/assets/canva-offer-template.pdf'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('Canva 6-page Offer Letter template (canva-offer-template.pdf) not found.');
+}
+
+function formatOfferDisplayDate(isoOrDate: string | null | undefined): string {
+  if (!isoOrDate) return '—';
+  const d = new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return isoOrDate;
+  return d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatWorkMode(mode: string | undefined): string {
+  if (!mode) return 'Remote';
+  return mode.charAt(0).toUpperCase() + mode.slice(1).toLowerCase();
+}
+
 export async function generateOfferPdfBuffer(offer: OfferLetterData) {
-  const b = new PdfBuilder();
-  await b.init(
-    offer.companyLegalName || 'Heal Bharat Services LLP',
-    `INTERNSHIP OFFER LETTER · Ref: ${offer.offerReferenceNumber} (v${offer.currentVersion})`
+  const templateBytes = fs.readFileSync(resolveCanvaTemplatePath());
+  const doc = await PDFDocument.load(templateBytes);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
+
+  const pages = doc.getPages();
+  const page1 = pages[0];
+  if (!page1) {
+    throw new Error('Canva Offer Letter template is missing Page 1.');
+  }
+
+  const textDark = rgb(0.08, 0.11, 0.17);
+  const textMuted = rgb(0.22, 0.27, 0.35);
+
+  // Clear only the dynamic body area on Page 1 while preserving the exact Canva top banner,
+  // "OFFICIAL INTERNSHIP / TRAINING OFFER LETTER" heading + rule, and bottom gradient bar.
+  page1.drawRectangle({
+    x: 18,
+    y: 24,
+    width: 559,
+    height: 645,
+    color: rgb(1, 1, 1),
+  });
+
+  const left = 32;
+  const maxWidth = 530;
+  let y = 648;
+
+  const drawLine = (text: string, opts?: { bold?: boolean; size?: number; color?: ReturnType<typeof rgb>; gap?: number }) => {
+    const size = opts?.size ?? 10.5;
+    const f = opts?.bold ? boldFont : font;
+    const color = opts?.color ?? textDark;
+    const gap = opts?.gap ?? 15;
+    page1.drawText(text, { x: left, y, size, font: f, color });
+    y -= gap;
+  };
+
+  const drawWrapped = (text: string, opts?: { bold?: boolean; size?: number; color?: ReturnType<typeof rgb>; lineGap?: number; afterGap?: number }) => {
+    const size = opts?.size ?? 10.5;
+    const f = opts?.bold ? boldFont : font;
+    const color = opts?.color ?? textDark;
+    const lineGap = opts?.lineGap ?? 14.5;
+    const lines = wrapText(text, f, size, maxWidth);
+    for (const line of lines) {
+      if (y < 40) break;
+      if (line) {
+        page1.drawText(line, { x: left, y, size, font: f, color });
+      }
+      y -= lineGap;
+    }
+    y -= opts?.afterGap ?? 6;
+  };
+
+  // Top-right offer reference & version for audit traceability
+  const refLabel = `Ref: ${offer.offerReferenceNumber} (v${offer.currentVersion})`;
+  const refWidth = font.widthOfTextAtSize(refLabel, 9);
+  page1.drawText(refLabel, {
+    x: left + maxWidth - refWidth,
+    y: 648,
+    size: 9,
+    font,
+    color: textMuted,
+  });
+
+  drawLine(`Date : ${formatOfferDisplayDate(offer.issueDate)}`, { bold: true, size: 10.5, gap: 15 });
+  drawLine(`Candidate ID : ${offer.candidateId}`, { bold: true, size: 10.5, gap: 22 });
+
+  drawLine(offer.candidateFullName, { bold: true, size: 11, gap: 20 });
+  drawLine('Congratulations!', { size: 10.5, gap: 20 });
+
+  drawLine('We are delighted to inform you that you have been selected for the position of:', {
+    size: 10.5,
+    gap: 20,
+  });
+
+  drawLine(offer.designation, { bold: true, size: 11.5, gap: 15 });
+  drawLine('at Heal Bharat Services.', { size: 10.5, gap: 20 });
+
+  drawWrapped(
+    'Your profile, technical capabilities, communication skills, and overall performance during the interview process demonstrated strong potential and enthusiasm. We are excited to welcome you to our growing professional ecosystem.',
+    { size: 10.5, lineGap: 15, afterGap: 10 }
   );
 
-  b.addHeading('Candidate & Offer Details');
-  b.addKeyValue('Offer Reference', offer.offerReferenceNumber);
-  b.addKeyValue('Issue Date', offer.issueDate);
-  b.addKeyValue('Valid Until', offer.expiryDate);
-  b.addKeyValue('Candidate Name', offer.candidateFullName);
-  b.addKeyValue('Candidate ID', offer.candidateId);
-  b.addKeyValue('Email Address', offer.candidateEmail);
+  drawLine('INTERNSHIP DETAILS', { bold: true, size: 10.5, gap: 18 });
+  drawLine(`Department : ${offer.departmentName || 'General'}`, { size: 10.5, gap: 15 });
+  drawLine(`Duration : ${offer.duration} (${formatOfferDisplayDate(offer.internshipStartDate)} to ${formatOfferDisplayDate(offer.internshipEndDate)})`, {
+    size: 10.5,
+    gap: 15,
+  });
+  drawLine(`Joining Date : ${formatOfferDisplayDate(offer.internshipStartDate)}`, { size: 10.5, gap: 15 });
+  drawLine(`Work Mode : ${formatWorkMode(offer.internshipMode)}`, { size: 10.5, gap: 15 });
+  drawLine(`Onboarding Manager : ${offer.reportingManager || 'Assigned by HR'}`, { size: 10.5, gap: 15 });
 
-  b.addHeading('Internship Assignment');
-  b.addKeyValue('Designation', offer.designation);
-  b.addKeyValue('Department', offer.departmentName || 'Assigned upon joining');
-  b.addKeyValue('Batch', offer.batchName || '—');
-  b.addKeyValue('Internship Type / Mode', `${offer.internshipType} / ${offer.internshipMode}`);
-  b.addKeyValue('Reporting Manager', offer.reportingManager || 'To be assigned');
-  b.addKeyValue('Duration', `${offer.internshipStartDate} to ${offer.internshipEndDate} (${offer.duration})`);
-  b.addKeyValue('Working Hours', offer.workingHours);
-  b.addKeyValue(
-    'Stipend',
+  const stipendText =
     offer.stipendType === 'PAID' && offer.stipendAmount
       ? `INR ${offer.stipendAmount} / month`
-      : offer.stipendType
+      : 'Performance-Based (Unpaid / Evaluation Model)';
+  drawLine(`Stipend : ${stipendText}`, { size: 10.5, gap: 15 });
+  drawLine(`Offer Valid Until : ${formatOfferDisplayDate(offer.expiryDate)}`, { size: 10.5, gap: 18 });
+
+  if (offer.specialConditions?.trim()) {
+    drawWrapped(`Additional Terms : ${offer.specialConditions.trim()}`, {
+      size: 9.8,
+      color: textMuted,
+      lineGap: 13.5,
+      afterGap: 8,
+    });
+  }
+
+  drawWrapped(
+    'At Heal Bharat Services, we believe in innovation, discipline, learning, and performance-driven growth. During your internship/training journey, you will have the opportunity to work on real-world projects, collaborate with teams, and gain valuable industry exposure.',
+    { size: 10.5, lineGap: 15, afterGap: 4 }
   );
 
-  if (offer.joiningInstructions) {
-    b.addHeading('Joining Instructions');
-    b.addParagraph(offer.joiningInstructions);
+  // Pages 2–5 are preserved verbatim from the official 6-page Canva template (including
+  // Important Professional Notice, Director signature & ACR-1569 stamp, Roles & Expectations,
+  // Stipend & Document Framework, Academic & Legal Notices, and Partner/Registration logos).
+
+  // Page 6: Populate Candidate Declaration & Acceptance fields cleanly on the blank lines
+  const page6 = pages[5];
+  if (page6) {
+    // Fill "I, ____, hereby confirm that:" line
+    page6.drawRectangle({
+      x: 41,
+      y: 726,
+      width: 264,
+      height: 14,
+      color: rgb(1, 1, 1),
+    });
+    page6.drawText(offer.candidateFullName, {
+      x: 44,
+      y: 729,
+      size: 10,
+      font: boldFont,
+      color: textDark,
+    });
+
+    // Fill Candidate Name line
+    page6.drawText(offer.candidateFullName, {
+      x: 158,
+      y: 453,
+      size: 10,
+      font: boldFont,
+      color: textDark,
+    });
+
+    if (offer.status === 'ACCEPTED' && offer.respondedAt) {
+      page6.drawText(`Digitally Accepted (${offer.candidateId})`, {
+        x: 158,
+        y: 420,
+        size: 9.5,
+        font,
+        color: textDark,
+      });
+      page6.drawText(formatOfferDisplayDate(offer.respondedAt), {
+        x: 158,
+        y: 388,
+        size: 9.5,
+        font,
+        color: textDark,
+      });
+    }
   }
 
-  if (offer.specialConditions) {
-    b.addHeading('Special Conditions');
-    b.addParagraph(offer.specialConditions);
-  }
-
-  b.addHeading('Authorized Signatory');
-  b.addKeyValue('Signatory Name', offer.authorizedSignatoryName);
-  b.addKeyValue('Signatory Designation', offer.authorizedSignatoryDesignation);
-  b.addKeyValue('Registered Office', offer.companyAddress);
-
-  return b.toBuffer();
+  const bytes = await doc.save();
+  const buffer = Buffer.from(bytes);
+  return {
+    buffer,
+    sha256: computeSha256(buffer),
+  };
 }
 
 export async function generateOfferAcceptancePdfBuffer(

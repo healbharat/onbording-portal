@@ -624,4 +624,81 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     expect(refreshRes.body.data.user.mustChangePassword).toBe(false);
     expect(refreshRes.body.data.setupStep).toBe('CREATE_PROFILE');
   });
+
+  it('Generates exact 6-page A4 Canva Offer Letter PDFs dynamically for multiple candidate profiles', async () => {
+    const { PDFDocument } = await import('pdf-lib');
+    const { generateOfferPdfBuffer } = await import('../src/services/pdfService.js');
+
+    const baseOffer = {
+      id: 'offer-1',
+      candidateUid: 'u1',
+      candidateId: 'HB-2026-0001',
+      candidateFullName: 'Aarav Sharma',
+      candidateEmail: 'aarav@example.com',
+      offerReferenceNumber: 'HB/OFFER/2026/0001',
+      departmentName: 'Engineering',
+      batchName: 'Winter 2026',
+      designation: 'Full Stack Engineering Intern',
+      internshipType: 'FULL_TIME' as const,
+      internshipMode: 'REMOTE' as const,
+      reportingManager: 'Rohan Kulkarni',
+      internshipStartDate: '2026-12-10',
+      internshipEndDate: '2027-03-10',
+      duration: '3 Months',
+      workingHours: '10:00 AM - 6:30 PM IST',
+      stipendType: 'PAID' as const,
+      stipendAmount: 12000,
+      issueDate: '2026-12-02',
+      expiryDate: '2026-12-09',
+      joiningInstructions: 'Join the orientation call at 10:00 AM.',
+      specialConditions: 'Performance review at 45 days.',
+      authorizedSignatoryName: 'Neeta Sonawane',
+      authorizedSignatoryDesignation: 'Director, Heal Bharat Services LLP',
+      companyLegalName: 'Heal Bharat Services LLP',
+      companyAddress: 'Pune, Maharashtra',
+      currentVersion: 1,
+      status: 'ISSUED' as const,
+      storagePath: null,
+      documentSha256: null,
+      approvedByAdminUid: 'admin-1',
+      approvedAt: '2026-12-02T00:00:00.000Z',
+      viewedAt: null,
+      respondedAt: null,
+      createdBy: 'admin-1',
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    };
+
+    const pdf1 = await generateOfferPdfBuffer(baseOffer);
+    const pdf2 = await generateOfferPdfBuffer({
+      ...baseOffer,
+      id: 'offer-2',
+      candidateUid: 'u2',
+      candidateId: 'HB-2026-0002',
+      candidateFullName: 'Priya Deshmukh',
+      candidateEmail: 'priya@example.com',
+      offerReferenceNumber: 'HB/OFFER/2026/0002',
+      departmentName: 'Product Design',
+      designation: 'UI/UX Design Intern',
+      internshipMode: 'HYBRID' as const,
+      reportingManager: 'Sneha Joshi',
+      stipendType: 'UNPAID' as const,
+      stipendAmount: null,
+      status: 'ACCEPTED' as const,
+      respondedAt: '2026-12-03T10:00:00.000Z',
+    });
+
+    expect(pdf1.sha256).not.toBe(pdf2.sha256);
+    expect(pdf1.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(pdf2.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+
+    const doc1 = await PDFDocument.load(pdf1.buffer);
+    const doc2 = await PDFDocument.load(pdf2.buffer);
+    expect(doc1.getPageCount()).toBe(6);
+    expect(doc2.getPageCount()).toBe(6);
+    for (const p of doc1.getPages()) {
+      expect(p.getSize().width).toBeCloseTo(595.5, 0);
+      expect(p.getSize().height).toBeCloseTo(842.25, 0);
+    }
+  });
 });
