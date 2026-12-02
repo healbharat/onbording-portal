@@ -126,6 +126,9 @@ vi.mock('../src/config/firebase.js', () => {
         update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
           ops.push(() => ref.update(data));
         },
+        delete: (ref: ReturnType<typeof makeDocRef>) => {
+          ops.push(() => ref.delete());
+        },
         commit: async () => {
           for (const op of ops) await op();
         },
@@ -382,5 +385,61 @@ describe('Strict DP01-DP10 Sequential Enforcement & Admin Action Emails', () => 
         String(c[0]?.subject || '').includes('Correction Requested')
       )
     ).toBe(true);
+  });
+
+  it('prevents duplicate offer creation per candidate and safely cleans up legacy duplicate offers', async () => {
+    const adminToken = seedAdmin();
+    seedStudent('stu-dup', 'HB-CAN-2026-0999');
+    await activateAndIssueOffer(adminToken, 'stu-dup');
+
+    // Attempt to create a second offer for the same candidate -> 409 CONFLICT
+    const dupOfferRes = await request(app)
+      .post('/api/v1/admin/offer-letters')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        candidateUid: 'stu-dup',
+        designation: 'Product Intern',
+        departmentName: 'Product',
+        internshipType: 'STIPEND',
+        internshipMode: 'REMOTE',
+        reportingManager: 'Product Lead',
+        internshipStartDate: '2026-12-20',
+        internshipEndDate: '2027-03-20',
+        duration: '3 Months',
+        stipendType: 'PAID',
+        stipendAmount: 15000,
+        expiryDate: '2026-12-30',
+        authorizedSignatoryName: 'HR Head',
+        authorizedSignatoryDesignation: 'Director HR',
+      });
+    expect(dupOfferRes.status).toBe(409);
+
+    // Seed legacy duplicate DRAFT + ACCEPTED offers and run deduplicate
+    const now = new Date().toISOString();
+    getCol('offerLetters').set('legacy-accepted', {
+      id: 'legacy-accepted',
+      offerReferenceNumber: 'HB-OFR-2026-111111',
+      candidateUid: 'stu-dup',
+      candidateId: 'HB-CAN-2026-0999',
+      status: 'ACCEPTED',
+      createdAt: now,
+    });
+    getCol('offerLetters').set('legacy-draft', {
+      id: 'legacy-draft',
+      offerReferenceNumber: 'HB-OFR-2026-222222',
+      candidateUid: 'stu-dup',
+      candidateId: 'HB-CAN-2026-0999',
+      status: 'DRAFT',
+      createdAt: now,
+    });
+
+    const dedupRes = await request(app)
+      .post('/api/v1/admin/offer-letters/deduplicate')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(dedupRes.status).toBe(200);
+    expect(dedupRes.body.data.deletedDrafts).toBe(1);
+    expect(dedupRes.body.data.revokedDuplicates).toBe(1);
+    expect(getCol('offerLetters').get('legacy-accepted')?.status).toBe('ACCEPTED');
+    expect(getCol('offerLetters').has('legacy-draft')).toBe(false);
   });
 });

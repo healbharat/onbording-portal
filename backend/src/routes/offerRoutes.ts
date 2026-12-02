@@ -63,6 +63,68 @@ offerRouter.get(
 );
 
 offerRouter.post(
+  '/admin/offer-letters/deduplicate',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const snap = await adminDb.collection('offerLetters').get();
+      const all = snap.docs.map((d) => d.data() as OfferLetterData);
+
+      const byCandidate = new Map<string, OfferLetterData[]>();
+      for (const o of all) {
+        if (!['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status)) continue;
+        const list = byCandidate.get(o.candidateUid) || [];
+        list.push(o);
+        byCandidate.set(o.candidateUid, list);
+      }
+
+      const priority: Record<string, number> = { ACCEPTED: 4, VIEWED: 3, ISSUED: 2, DRAFT: 1 };
+      const batch = adminDb.batch();
+      let deletedDrafts = 0;
+      let revokedDuplicates = 0;
+      const now = new Date().toISOString();
+
+      for (const list of byCandidate.values()) {
+        if (list.length <= 1) continue;
+        list.sort((a, b) => {
+          const pDiff = (priority[b.status] || 0) - (priority[a.status] || 0);
+          if (pDiff !== 0) return pDiff;
+          return a.createdAt < b.createdAt ? 1 : -1;
+        });
+        const [, ...duplicates] = list;
+        for (const dup of duplicates) {
+          if (dup.status === 'ACCEPTED') continue;
+          const ref = adminDb.collection('offerLetters').doc(dup.id);
+          if (dup.status === 'DRAFT') {
+            batch.delete(ref);
+            deletedDrafts += 1;
+          } else {
+            batch.update(ref, { status: 'REVOKED', updatedAt: now });
+            revokedDuplicates += 1;
+          }
+        }
+      }
+
+      if (deletedDrafts > 0 || revokedDuplicates > 0) {
+        await batch.commit();
+        await recordAuditLog({
+          eventType: 'OFFER_REVOKED',
+          actorUid: req.auth!.uid,
+          actorRole: 'ADMIN',
+          action: `Cleaned up duplicate offers (${deletedDrafts} drafts deleted, ${revokedDuplicates} duplicates revoked)`,
+          requestId: req.requestId,
+        });
+      }
+
+      sendSuccess(res, { deletedDrafts, revokedDuplicates });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+offerRouter.post(
   '/admin/offer-letters',
   authenticate,
   requireRole('ADMIN'),
@@ -70,14 +132,24 @@ offerRouter.post(
   async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof createOfferSchema>;
-      const [userSnap, candSnap, company] = await Promise.all([
+      const [userSnap, candSnap, existingOffersSnap, company] = await Promise.all([
         adminDb.collection('users').doc(body.candidateUid).get(),
         adminDb.collection('candidates').doc(body.candidateUid).get(),
+        adminDb.collection('offerLetters').where('candidateUid', '==', body.candidateUid).get(),
         getCompanySettings(),
       ]);
 
       if (!userSnap.exists || !candSnap.exists) {
         throw Errors.notFound('Candidate not found');
+      }
+
+      const activeOffer = existingOffersSnap.docs
+        .map((d) => d.data() as OfferLetterData)
+        .find((o) => ['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status));
+      if (activeOffer) {
+        throw Errors.conflict(
+          `Candidate already has an active offer letter (${activeOffer.offerReferenceNumber}, ${activeOffer.status}). Issue, revise, or revoke the existing offer instead of creating duplicates.`
+        );
       }
 
       const user = userSnap.data() as UserRecord;

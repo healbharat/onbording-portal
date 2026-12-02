@@ -27,6 +27,9 @@ export function OfferLettersPage() {
   const [previewOffer, setPreviewOffer] = React.useState<OfferLetterData | null>(null);
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [creating, setCreating] = React.useState(false);
+  const [actionBusyId, setActionBusyId] = React.useState<string | null>(null);
+  const [deduplicating, setDeduplicating] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
@@ -119,6 +122,8 @@ export function OfferLettersPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating) return;
+    setCreating(true);
     setErrorMsg(null);
     setFeedback(null);
     try {
@@ -137,10 +142,14 @@ export function OfferLettersPage() {
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create offer letter');
+    } finally {
+      setCreating(false);
     }
   };
 
   const runAction = async (id: string, action: 'issue' | 'revoke') => {
+    if (actionBusyId) return;
+    setActionBusyId(id);
     setErrorMsg(null);
     setFeedback(null);
     try {
@@ -149,6 +158,39 @@ export function OfferLettersPage() {
       await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : `Failed to ${action} offer`);
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const hasDuplicateOffers = React.useMemo(() => {
+    if (!offers) return false;
+    const counts = new Map<string, number>();
+    for (const o of offers) {
+      if (!['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status)) continue;
+      counts.set(o.candidateUid, (counts.get(o.candidateUid) || 0) + 1);
+    }
+    return Array.from(counts.values()).some((c) => c > 1);
+  }, [offers]);
+
+  const handleDeduplicate = async () => {
+    if (deduplicating) return;
+    setDeduplicating(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ deletedDrafts: number; revokedDuplicates: number }>(
+        '/admin/offer-letters/deduplicate',
+        { method: 'POST' }
+      );
+      setFeedback(
+        `Cleaned up duplicate offers: ${res.data.deletedDrafts} duplicate draft(s) removed, ${res.data.revokedDuplicates} duplicate issued offer(s) revoked.`
+      );
+      await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to clean up duplicates');
+    } finally {
+      setDeduplicating(false);
     }
   };
 
@@ -167,10 +209,22 @@ export function OfferLettersPage() {
           { label: 'Offer Letters' },
         ]}
         actions={
-          <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Create Offer Draft
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {hasDuplicateOffers && (
+              <Button
+                variant="outline"
+                size="sm"
+                loading={deduplicating}
+                onClick={() => void handleDeduplicate()}
+              >
+                Clean Up Duplicates
+              </Button>
+            )}
+            <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Create Offer Draft
+            </Button>
+          </div>
         }
       />
 
@@ -243,6 +297,8 @@ export function OfferLettersPage() {
                             <Button
                               size="sm"
                               variant="secondary"
+                              loading={actionBusyId === o.id}
+                              disabled={Boolean(actionBusyId)}
                               onClick={() => void runAction(o.id, 'issue')}
                             >
                               <Send className="h-3.5 w-3.5" />
@@ -254,6 +310,8 @@ export function OfferLettersPage() {
                               size="sm"
                               variant="ghost"
                               className="text-[#DC2626]"
+                              loading={actionBusyId === o.id}
+                              disabled={Boolean(actionBusyId)}
                               onClick={() => void runAction(o.id, 'revoke')}
                             >
                               <Ban className="h-3.5 w-3.5" />
@@ -457,10 +515,10 @@ export function OfferLettersPage() {
             />
           </div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button type="button" variant="outline" disabled={creating} onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="secondary">
+            <Button type="submit" variant="secondary" loading={creating} disabled={creating}>
               Generate &amp; Preview 6-Page Offer PDF
             </Button>
           </div>
