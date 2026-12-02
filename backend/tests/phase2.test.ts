@@ -710,4 +710,99 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
       });
     expect(withdraw.status).toBe(201);
   });
+
+  it('DP03 missing policy, dependency lock enforcement, valid acceptance unlocking DP04, and DP04 description update', async () => {
+    const adminHeader = seedAdmin();
+    const { studentHeader, uid } = await createAndSetupStudent(adminHeader, 'dp03@example.com');
+
+    // Assign workflow (DP01 NOT_STARTED, DP02..DP10 LOCKED)
+    const wfList = await request(app).get('/api/v1/admin/workflows').set('Authorization', adminHeader);
+    const defaultWfId = wfList.body.data[0].id as string;
+    const assignRes = await request(app)
+      .post(`/api/v1/admin/workflows/${defaultWfId}/assign`)
+      .set('Authorization', adminHeader)
+      .send({ targetType: 'CANDIDATE', targetIds: [uid] });
+    expect(assignRes.status).toBe(200);
+
+    // 1. Missing policies: before any policy is published, student sees 0 policies
+    const emptyPolRes = await request(app).get('/api/v1/student/policies').set('Authorization', studentHeader);
+    expect(emptyPolRes.status).toBe(200);
+    expect(emptyPolRes.body.data.policies.length).toBe(0);
+
+    // 2. Admin creates & publishes DP02 (INTERNSHIP_GUIDELINES) and DP03 (TERMS_AND_CONDITIONS)
+    const gDraft = await request(app).post('/api/v1/admin/policies').set('Authorization', adminHeader).send({
+      title: 'Internship Guidelines',
+      category: 'INTERNSHIP_GUIDELINES',
+      effectiveDate: '2026-12-01',
+      content: 'Guidelines content',
+      clauses: ['I agree to guidelines.'],
+      mandatoryAcknowledgement: true,
+    });
+    await request(app).post(`/api/v1/admin/policies/${gDraft.body.data.id}/publish`).set('Authorization', adminHeader);
+
+    const tDraft = await request(app).post('/api/v1/admin/policies').set('Authorization', adminHeader).send({
+      title: 'Onboarding Terms & Conditions',
+      category: 'TERMS_AND_CONDITIONS',
+      effectiveDate: '2026-12-01',
+      content: 'Terms & Conditions content',
+      clauses: ['I accept the Terms & Conditions.'],
+      mandatoryAcknowledgement: true,
+    });
+    await request(app).post(`/api/v1/admin/policies/${tDraft.body.data.id}/publish`).set('Authorization', adminHeader);
+
+    // 3. Dependency enforcement: acknowledging DP03 while LOCKED (before DP01 & DP02) must fail with 403
+    const lockedAttempt = await request(app)
+      .post(`/api/v1/student/policies/${tDraft.body.data.id}/acknowledge`)
+      .set('Authorization', studentHeader)
+      .send({ acceptedClauses: ['I accept the Terms & Conditions.'], confirmed: true });
+    expect(lockedAttempt.status).toBe(403);
+    expect(getCol('termsAcceptances').size).toBe(0);
+
+    // Complete DP01 (Offer) & DP02 (Guidelines)
+    const offRes = await request(app).post('/api/v1/admin/offer-letters').set('Authorization', adminHeader).send({
+      candidateUid: uid,
+      designation: 'Intern',
+      internshipType: 'FULL_TIME',
+      internshipMode: 'REMOTE',
+      internshipStartDate: '2026-12-15',
+      internshipEndDate: '2027-03-15',
+      duration: '3 Months',
+      workingHours: '10-6',
+      stipendType: 'UNPAID',
+      expiryDate: '2026-12-30',
+      authorizedSignatoryName: 'Neeta Sonawane',
+      authorizedSignatoryDesignation: 'Director',
+      approveBeforeIssue: true,
+    });
+    await request(app).post(`/api/v1/admin/offer-letters/${offRes.body.data.id}/issue`).set('Authorization', adminHeader);
+    await request(app)
+      .post(`/api/v1/student/offer-letter/${offRes.body.data.id}/respond`)
+      .set('Authorization', studentHeader)
+      .send({ decision: 'ACCEPTED', acknowledgedContents: true });
+
+    await request(app)
+      .post(`/api/v1/student/policies/${gDraft.body.data.id}/acknowledge`)
+      .set('Authorization', studentHeader)
+      .send({ acceptedClauses: ['I agree to guidelines.'], confirmed: true });
+
+    // 4. Now DP03 is unlocked; student accepts Terms -> DP03 COMPLETED & DP04 unlocked
+    const acceptTerms = await request(app)
+      .post(`/api/v1/student/policies/${tDraft.body.data.id}/acknowledge`)
+      .set('Authorization', studentHeader)
+      .send({ acceptedClauses: ['I accept the Terms & Conditions.'], confirmed: true });
+    expect(acceptTerms.status).toBe(201);
+    expect(acceptTerms.body.data.task.processCode).toBe('DP03');
+    expect(acceptTerms.body.data.task.status).toBe('COMPLETED');
+
+    // 5. Verify fresh /student/onboarding state (simulating refresh / relogin) shows DP03 COMPLETED, DP04 NOT_STARTED & updated description
+    const onbRes = await request(app).get('/api/v1/student/onboarding').set('Authorization', studentHeader);
+    expect(onbRes.status).toBe(200);
+    expect(onbRes.body.data.assignment.progressPercentage).toBe(30);
+    const tasks = onbRes.body.data.tasks as Array<{ processCode: string; status: string; description: string }>;
+    expect(tasks.find((t) => t.processCode === 'DP03')?.status).toBe('COMPLETED');
+    const dp04 = tasks.find((t) => t.processCode === 'DP04')!;
+    expect(dp04.status).toBe('NOT_STARTED');
+    expect(dp04.description).toContain('Passport-Size Photograph');
+    expect(dp04.description).toContain('Identity Proof');
+  });
 });

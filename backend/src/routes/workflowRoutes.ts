@@ -4,6 +4,7 @@ import {
   adminOnboardingActionSchema,
   assignWorkflowSchema,
   createWorkflowSchema,
+  DEFAULT_DP_TASKS,
   finalDeclarationSchema,
   formatCandidateDisplayName,
   validateWorkflowDependencies,
@@ -887,9 +888,20 @@ workflowRouter.get(
         assignments[0] ||
         null;
 
+      const dp04Def = DEFAULT_DP_TASKS.find((d) => d.processCode === 'DP04');
       const tasks = activeAssignment
         ? tasksSnap.docs
-            .map((d) => d.data() as CandidateTaskItem)
+            .map((d) => {
+              const t = d.data() as CandidateTaskItem;
+              if (t.processCode === 'DP04' && dp04Def) {
+                return {
+                  ...t,
+                  description: dp04Def.description,
+                  instructions: dp04Def.instructions,
+                };
+              }
+              return t;
+            })
             .filter((t) => t.assignmentId === activeAssignment.id)
             .sort((a, b) => a.order - b.order)
         : [];

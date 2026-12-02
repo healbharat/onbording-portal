@@ -170,8 +170,10 @@ export const DEFAULT_DP_TASKS = [
   {
     processCode: 'DP04',
     title: 'Mandatory Document Upload',
-    description: 'Upload all required academic, identity, and profile documents for verification.',
-    instructions: 'Upload clear PDF/JPG/PNG files (max 5 MB each) for every mandatory requirement and submit for verification.',
+    description:
+      'Upload your 2 required JPG/JPEG documents: Passport-Size Photograph and Identity Proof (Masked Aadhaar or accepted alternative ID).',
+    instructions:
+      'Upload clear JPG/JPEG images (max 50 KB each; auto-compressed) for both mandatory requirements and submit for verification.',
     taskType: 'DOCUMENT_UPLOAD' as TaskType,
     order: 4,
     isMandatory: true,

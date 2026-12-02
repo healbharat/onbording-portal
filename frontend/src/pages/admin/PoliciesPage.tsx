@@ -44,6 +44,26 @@ export function PoliciesPage() {
     setModalOpen(true);
   };
 
+  const openCreateTermsDraft = () => {
+    setEditing(null);
+    setTitle('Heal Bharat Services LLP – Onboarding Terms & Conditions');
+    setCategory('TERMS_AND_CONDITIONS');
+    setEffectiveDate(new Date().toISOString().slice(0, 10));
+    setSourceUrl('https://healbharatservices.com');
+    setContent(
+      '1. Scope & Engagement: This internship/training engagement with Heal Bharat Services LLP (ACR-1569) follows a structured performance-based evaluation model.\n\n' +
+        '2. Confidentiality & IP: All proprietary code, client information, internal portals, and project deliverables created during the engagement remain the confidential property of Heal Bharat Services LLP.\n\n' +
+        '3. Code of Conduct: Candidates must maintain professional discipline, active communication on official channels, and submit only authentic documents.\n\n' +
+        '4. Evaluation & Certification: Stipend, incentives, certificates, and future opportunities are subject to task completion quality, attendance, and supervisor evaluation.'
+    );
+    setClausesText(
+      'I have read and understood the Heal Bharat Services LLP Onboarding Terms & Conditions.\n' +
+        'I agree to maintain strict confidentiality and professional conduct throughout my engagement.\n' +
+        'I understand this program follows a performance-based evaluation model.'
+    );
+    setModalOpen(true);
+  };
+
   const openEdit = (p: PolicyRecord) => {
     setEditing(p);
     setTitle(p.title);
@@ -111,6 +131,23 @@ export function PoliciesPage() {
           </Button>
         }
       />
+
+      {!isLoading &&
+        !policies?.some((p) => p.category === 'TERMS_AND_CONDITIONS' && p.status === 'PUBLISHED') && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+            <div>
+              <p className="font-semibold">No Published Terms &amp; Conditions Policy (Blocks DP03)</p>
+              <p className="mt-0.5">
+                Students at Step DP03 cannot accept Terms &amp; Conditions or unlock DP04 until a{' '}
+                <span className="font-mono">TERMS_AND_CONDITIONS</span> policy is published.
+              </p>
+            </div>
+            <Button size="sm" variant="secondary" onClick={openCreateTermsDraft}>
+              <Plus className="h-3.5 w-3.5" />
+              Create Terms &amp; Conditions Draft
+            </Button>
+          </div>
+        )}
 
       {feedback && (
         <div className="rounded border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-[#16A34A]">

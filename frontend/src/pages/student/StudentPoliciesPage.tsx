@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { PolicyAcceptanceRecord, PolicyRecord } from '@workdesk/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, FileText } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -16,6 +17,7 @@ export function StudentPoliciesPage() {
   const [selectedClauses, setSelectedClauses] = React.useState<Record<string, string[]>>({});
   const [confirmedMap, setConfirmedMap] = React.useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = React.useState<string | null>(null);
+  const [dp04Unlocked, setDp04Unlocked] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
@@ -32,6 +34,7 @@ export function StudentPoliciesPage() {
   const handleAcknowledge = async (policy: PolicyRecord) => {
     setErrorMsg(null);
     setFeedback(null);
+    setDp04Unlocked(false);
     try {
       await apiRequest(`/student/policies/${policy.id}/acknowledge`, {
         method: 'POST',
@@ -40,9 +43,17 @@ export function StudentPoliciesPage() {
           confirmed: confirmedMap[policy.id] || false,
         }),
       });
-      setFeedback(`Acknowledged "${policy.title}" (v${policy.currentVersion}).`);
-      await queryClient.invalidateQueries({ queryKey: ['student-policies'] });
-      await queryClient.invalidateQueries({ queryKey: ['student-onboarding'] });
+      if (policy.category === 'TERMS_AND_CONDITIONS') {
+        setFeedback(`Accepted "${policy.title}" (v${policy.currentVersion}). Mandatory Document Upload (DP04) is now unlocked.`);
+        setDp04Unlocked(true);
+      } else {
+        setFeedback(`Acknowledged "${policy.title}" (v${policy.currentVersion}).`);
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['student-policies'] }),
+        queryClient.invalidateQueries({ queryKey: ['student-onboarding'] }),
+        queryClient.invalidateQueries({ queryKey: ['student-documents'] }),
+      ]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Acknowledgement failed');
     }
@@ -52,6 +63,7 @@ export function StudentPoliciesPage() {
 
   const policies = data?.policies || [];
   const acceptances = data?.acceptances || [];
+  const hasTermsPolicy = policies.some((p) => p.category === 'TERMS_AND_CONDITIONS');
 
   return (
     <div className="space-y-6">
@@ -60,9 +72,26 @@ export function StudentPoliciesPage() {
         description="Review and acknowledge Heal Bharat Services LLP guidelines, Terms & Conditions, and Exit Policies."
       />
 
+      {!hasTermsPolicy && (
+        <div className="rounded border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <p className="font-semibold">Terms &amp; Conditions Policy Pending Publication (DP03)</p>
+          <p className="mt-0.5">
+            Your HR administrator has not yet published the Onboarding Terms &amp; Conditions policy. Please contact HR to publish it so you can review, accept, and unlock Mandatory Document Upload (DP04).
+          </p>
+        </div>
+      )}
+
       {feedback && (
-        <div className="rounded border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-[#16A34A]">
-          {feedback}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-[#16A34A]">
+          <span>{feedback}</span>
+          {dp04Unlocked && (
+            <Link
+              to="/student/documents"
+              className="rounded bg-[#16A34A] px-3 py-1 font-medium text-white hover:bg-emerald-700"
+            >
+              Proceed to Document Upload (DP04) →
+            </Link>
+          )}
         </div>
       )}
       {errorMsg && (

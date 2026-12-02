@@ -260,6 +260,36 @@ policyRouter.post(
       const candidate = candSnap.data() as CandidateRecord;
       const now = new Date().toISOString();
       const accId = crypto.randomUUID();
+      const targetDp =
+        policy.category === 'TERMS_AND_CONDITIONS'
+          ? 'DP03'
+          : policy.category === 'EXIT_POLICY'
+          ? 'DP08'
+          : 'DP02';
+
+      // Verify workflow dependency state BEFORE persisting acceptance if candidate has an active assignment
+      const assignSnap = await adminDb
+        .collection('workflowAssignments')
+        .where('candidateUid', '==', uid)
+        .where('status', '==', 'ACTIVE')
+        .limit(1)
+        .get();
+      if (!assignSnap.empty) {
+        const assignmentId = assignSnap.docs[0]!.id;
+        const taskSnap = await adminDb
+          .collection('candidateTasks')
+          .where('assignmentId', '==', assignmentId)
+          .get();
+        const targetTask = taskSnap.docs
+          .map((d) => d.data() as { processCode: string; status: string })
+          .find((t) => t.processCode === targetDp);
+        if (targetTask && targetTask.status === 'LOCKED') {
+          throw Errors.forbidden(
+            `Task ${targetDp} is locked. Complete prerequisite tasks before proceeding.`
+          );
+        }
+      }
+
       const record: PolicyAcceptanceRecord = {
         id: accId,
         policyId: policy.id,
@@ -281,35 +311,15 @@ policyRouter.post(
 
       await adminDb.collection(targetCollection).doc(accId).set(record);
 
-      // Auto-complete corresponding DP task when applicable
-      if (policy.category === 'TERMS_AND_CONDITIONS') {
-        await completeTaskByProcessCode({
-          candidateUid: uid,
-          processCode: 'DP03',
-          evidenceRef: accId,
-          actorUid: uid,
-          actorRole: 'STUDENT',
-          requestId: req.requestId,
-        }).catch(() => null);
-      } else if (policy.category === 'EXIT_POLICY') {
-        await completeTaskByProcessCode({
-          candidateUid: uid,
-          processCode: 'DP08',
-          evidenceRef: accId,
-          actorUid: uid,
-          actorRole: 'STUDENT',
-          requestId: req.requestId,
-        }).catch(() => null);
-      } else {
-        await completeTaskByProcessCode({
-          candidateUid: uid,
-          processCode: 'DP02',
-          evidenceRef: accId,
-          actorUid: uid,
-          actorRole: 'STUDENT',
-          requestId: req.requestId,
-        }).catch(() => null);
-      }
+      // Complete corresponding DP task and unlock dependent tasks (e.g., DP03 -> DP04)
+      const completedTask = await completeTaskByProcessCode({
+        candidateUid: uid,
+        processCode: targetDp,
+        evidenceRef: accId,
+        actorUid: uid,
+        actorRole: 'STUDENT',
+        requestId: req.requestId,
+      });
 
       await recordAuditLog({
         eventType:
@@ -319,10 +329,10 @@ policyRouter.post(
         targetUid: uid,
         action: `Acknowledged ${policy.title} v${policy.currentVersion}`,
         requestId: req.requestId,
-        metadata: { policyId: policy.id, version: policy.currentVersion, accId },
+        metadata: { policyId: policy.id, version: policy.currentVersion, accId, targetDp },
       });
 
-      sendSuccess(res, record, 201);
+      sendSuccess(res, { acceptance: record, task: completedTask }, 201);
     } catch (err) {
       next(err);
     }
