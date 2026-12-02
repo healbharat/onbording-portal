@@ -29,6 +29,9 @@ import { sendSuccess } from './utils/response.js';
 export function createApp() {
   const app = express();
 
+  // Trust Render / Cloudflare reverse proxy so req.ip and express-rate-limit work accurately
+  app.set('trust proxy', 1);
+
   app.use(requestContextMiddleware);
   app.use(
     helmet({

@@ -27,7 +27,7 @@ import {
   isEmailProviderConfigured,
   isMalwareScannerConfigured,
 } from '../config/env.js';
-import { adminAuth, adminDb } from '../config/firebase.js';
+import { adminAuth, adminDb, getFirebaseDiagnostics } from '../config/firebase.js';
 import { authenticate, requireRole, requireSetupComplete } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
@@ -46,7 +46,14 @@ reportsAndSystemRouter.get('/ready', async (_req, res) => {
   try {
     await adminDb.collection('companySettings').limit(1).get();
     sendSuccess(res, { ready: true, storage: getStorageStatus(), timestamp: new Date().toISOString() });
-  } catch {
+  } catch (err) {
+    const e = err as { code?: string | number; message?: string };
+    const diag = typeof getFirebaseDiagnostics === 'function' ? getFirebaseDiagnostics() : undefined;
+    console.error('[READY_CHECK_FAILED]', {
+      code: e?.code ?? 'UNKNOWN',
+      message: e?.message ?? 'Unknown Firestore error',
+      diagnostics: diag,
+    });
     res.status(503).json({ success: false, error: { code: 'NOT_READY', message: 'Database unavailable' } });
   }
 });

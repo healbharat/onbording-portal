@@ -11,10 +11,13 @@ export const env = {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
-  firebaseProjectId: process.env.FIREBASE_PROJECT_ID || 'heal-bharat-workdesk',
-  firebaseClientEmail: process.env.FIREBASE_CLIENT_EMAIL || '',
-  firebasePrivateKey: (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
-  googleApplicationCredentials: process.env.GOOGLE_APPLICATION_CREDENTIALS || '',
+  firebaseProjectId: (process.env.FIREBASE_PROJECT_ID || 'heal-bharat-workdesk').trim(),
+  firebaseClientEmail: (process.env.FIREBASE_CLIENT_EMAIL || '').trim(),
+  firebasePrivateKey: (process.env.FIREBASE_PRIVATE_KEY || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\n/g, '\n'),
+  googleApplicationCredentials: (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
 
   // Configurable External Object Storage (none | supabase)
   storageProvider: (process.env.STORAGE_PROVIDER || 'none').toLowerCase() as 'none' | 'supabase',
