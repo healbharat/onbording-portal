@@ -20,7 +20,7 @@ export function errorHandler(
   if (err instanceof multer.MulterError) {
     const message =
       err.code === 'LIMIT_FILE_SIZE'
-        ? 'File size exceeds the maximum allowed 5 MB limit.'
+        ? 'File size exceeds the maximum allowed 50 KB limit.'
         : err.message;
     return sendError(res, 400, 'FILE_UPLOAD_ERROR', message, undefined, requestId);
   }

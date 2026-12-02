@@ -244,6 +244,7 @@ import { createApp } from '../src/app.js';
 const app = createApp();
 
 const SAMPLE_PDF_BUFFER = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF');
+const SAMPLE_JPEG_BUFFER = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 const SAMPLE_PNG_BUFFER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
 const EXECUTABLE_BUFFER = Buffer.from('MZ\x90\x00This is an exe');
 
@@ -447,7 +448,7 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
     const mandatoryReqs = docListRes.body.data.filter(
       (i: { requirement: { isMandatory: boolean } }) => i.requirement.isMandatory
     );
-    expect(mandatoryReqs.length).toBeGreaterThanOrEqual(4);
+    expect(mandatoryReqs.length).toBe(2);
 
     // Reject executable masquerading as PDF
     const badUpload = await request(app)
@@ -456,7 +457,14 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
       .attach('file', EXECUTABLE_BUFFER, 'malware.pdf');
     expect(badUpload.status).toBe(400);
 
-    // Upload all mandatory docs
+    // Upload all mandatory docs (exactly 2: PASSPORT_PHOTO + IDENTITY_PROOF)
+    expect(mandatoryReqs.length).toBe(2);
+    const pngRejectedOnPhoto = await request(app)
+      .post(`/api/v1/student/documents/${mandatoryReqs[0].requirement.id}/upload`)
+      .set('Authorization', studentHeader)
+      .attach('file', SAMPLE_PNG_BUFFER, 'photo.png');
+    expect(pngRejectedOnPhoto.status).toBe(400);
+
     const uploadedDocIds: string[] = [];
     for (const item of mandatoryReqs) {
       const isPhoto = item.requirement.documentType === 'PASSPORT_PHOTO';
@@ -465,8 +473,8 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
         .set('Authorization', studentHeader)
         .attach(
           'file',
-          isPhoto ? SAMPLE_PNG_BUFFER : SAMPLE_PDF_BUFFER,
-          isPhoto ? 'photo.png' : 'doc.pdf'
+          isPhoto ? SAMPLE_JPEG_BUFFER : SAMPLE_PDF_BUFFER,
+          isPhoto ? 'photo.jpg' : 'doc.pdf'
         );
       expect(up.status).toBe(201);
       uploadedDocIds.push(up.body.data.id);
@@ -487,7 +495,7 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
     const reupload = await request(app)
       .post(`/api/v1/student/documents/${mandatoryReqs[0].requirement.id}/upload`)
       .set('Authorization', studentHeader)
-      .attach('file', SAMPLE_PNG_BUFFER, 'photo-v2.png');
+      .attach('file', SAMPLE_JPEG_BUFFER, 'photo-v2.jpg');
     expect(reupload.status).toBe(201);
     expect(reupload.body.data.currentVersion).toBe(2);
 
@@ -503,7 +511,7 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
     const overwriteAttempt = await request(app)
       .post(`/api/v1/student/documents/${mandatoryReqs[0].requirement.id}/upload`)
       .set('Authorization', studentHeader)
-      .attach('file', SAMPLE_PNG_BUFFER, 'overwrite.png');
+      .attach('file', SAMPLE_JPEG_BUFFER, 'overwrite.jpg');
     expect(overwriteAttempt.status).toBe(409);
 
     // 6. DP06 & DP07: Admin publishes & assigns NDA + Internship Agreement; Student signs both
@@ -681,7 +689,7 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
     const up = await request(app)
       .post(`/api/v1/student/documents/${reqId}/upload`)
       .set('Authorization', s1.studentHeader)
-      .attach('file', SAMPLE_PNG_BUFFER, 's1.png');
+      .attach('file', SAMPLE_JPEG_BUFFER, 's1.jpg');
 
     const idorAttempt = await request(app)
       .get(`/api/v1/student/documents/${up.body.data.id}/download`)

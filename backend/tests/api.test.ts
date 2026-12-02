@@ -762,8 +762,8 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     );
     expect(scanLogs.length).toBeGreaterThanOrEqual(1);
 
-    // 2. Reject oversized file (> 5 MB)
-    const oversizedBuf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(5 * 1024 * 1024 + 64, 0x20)]);
+    // 2. Reject oversized file (> 50 KB)
+    const oversizedBuf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(51 * 1024, 0x20)]);
     const tooLarge = await request(app)
       .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
       .set('Authorization', studentA.token)

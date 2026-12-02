@@ -10,8 +10,9 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuth } from '@/context/AuthContext';
 import { useStorageStatus } from '@/hooks/useStorageStatus';
-import { apiRequest, fetchAuthorizedBlob } from '@/lib/api';
+import { API_BASE_URL, apiRequest, fetchAuthorizedBlob } from '@/lib/api';
 import { auth } from '@/lib/firebase';
+import { prepareDocumentFileForUpload } from '@/lib/imageCompression';
 import { formatDateTime } from '@/lib/utils';
 
 interface StudentDocItem {
@@ -33,17 +34,22 @@ export function StudentDocumentsPage() {
     queryFn: async () => (await apiRequest<StudentDocItem[]>('/student/documents')).data,
   });
 
-  const handleUpload = async (requirementId: string, file: File) => {
-    setUploadingReqId(requirementId);
+  const handleUpload = async (requirement: DocumentRequirementRecord, rawFile: File) => {
+    setUploadingReqId(requirement.id);
     setErrorMsg(null);
     setFeedback(null);
     try {
+      const prepared = await prepareDocumentFileForUpload(
+        rawFile,
+        requirement.acceptedMimeTypes,
+        requirement.maxFileSizeBytes
+      );
+
       const token = await auth.currentUser?.getIdToken();
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', prepared.file);
 
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1';
-      const resp = await fetch(`${baseUrl}/student/documents/${requirementId}/upload`, {
+      const resp = await fetch(`${API_BASE_URL}/student/documents/${requirement.id}/upload`, {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: formData,
@@ -52,7 +58,11 @@ export function StudentDocumentsPage() {
       if (!resp.ok || !json.success) {
         throw new Error(json.error?.message || 'Upload failed');
       }
-      setFeedback(`Uploaded ${file.name} successfully.`);
+
+      const sizeMsg = prepared.compressed
+        ? ` (auto-compressed from ${Math.round(prepared.originalBytes / 1024)} KB to ${Math.round(prepared.finalBytes / 1024)} KB)`
+        : ` (${Math.round(prepared.finalBytes / 1024)} KB)`;
+      setFeedback(`Uploaded ${prepared.file.name}${sizeMsg} successfully.`);
       await queryClient.invalidateQueries({ queryKey: ['student-documents'] });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Upload failed');
@@ -96,7 +106,7 @@ export function StudentDocumentsPage() {
     <div className="space-y-6">
       <PageHeader
         title="My Documents (DP04)"
-        description="Upload required documents securely (PDF, JPG, or PNG; max 5 MB each) and track verification status."
+        description="Upload your 2 required documents (Passport Photo in JPG/JPEG and Identity Proof in JPG/JPEG or PDF; max 50 KB each). Large JPG/JPEG images are automatically compressed."
         actions={
           <Button
             variant="secondary"
@@ -150,6 +160,16 @@ export function StudentDocumentsPage() {
               <CardContent className="space-y-3 text-xs">
                 <p className="text-[#64748B]">{requirement.description}</p>
                 <p className="text-[11px] text-slate-500">{requirement.instructions}</p>
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  <Badge variant="default">
+                    {requirement.acceptedMimeTypes.includes('application/pdf')
+                      ? 'JPG / JPEG / PDF'
+                      : 'JPG / JPEG only'}
+                  </Badge>
+                  <Badge variant="default">
+                    Max {Math.round((requirement.maxFileSizeBytes || 51200) / 1024)} KB
+                  </Badge>
+                </div>
 
                 {document?.rejectionReason && (
                   <div className="flex items-start gap-2 rounded border border-red-200 bg-red-50 p-2.5 text-[#DC2626]">
@@ -198,12 +218,17 @@ export function StudentDocumentsPage() {
                     </span>
                     <input
                       type="file"
-                      accept=".pdf,.jpg,.jpeg,.png"
+                      accept={
+                        requirement.acceptedMimeTypes.includes('application/pdf')
+                          ? '.jpg,.jpeg,.pdf,image/jpeg,application/pdf'
+                          : '.jpg,.jpeg,image/jpeg'
+                      }
                       className="hidden"
                       disabled={!uploadsEnabled || isUploading}
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) void handleUpload(requirement.id, f);
+                        e.target.value = '';
+                        if (f) void handleUpload(requirement, f);
                       }}
                     />
                   </label>

@@ -2,7 +2,7 @@ import type { ApiResponse } from '@workdesk/shared';
 import { auth } from './firebase';
 
 const rawApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').trim().replace(/\/+$/, '');
-const API_BASE_URL =
+export const API_BASE_URL =
   import.meta.env.PROD && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(rawApiBaseUrl)
     ? 'https://heal-bharat-workdesk-backend.onrender.com/api/v1'
     : rawApiBaseUrl;

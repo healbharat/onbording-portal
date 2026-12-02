@@ -231,6 +231,9 @@ export function DocumentsVerificationPage() {
                     <p className="text-[#64748B]">
                       {detail.candidate ? formatCandidateDisplayName(detail.candidate) : ''} ·{' '}
                       {detail.document.candidateId} · v{detail.document.currentVersion}
+                      {detail.document.latestFileSizeBytes
+                        ? ` · ${Math.max(1, Math.round(detail.document.latestFileSizeBytes / 1024))} KB`
+                        : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">

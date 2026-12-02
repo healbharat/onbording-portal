@@ -34,60 +34,116 @@ import { sendSuccess } from '../utils/response.js';
 export const documentRouter = Router();
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: DEFAULT_MAX_FILE_SIZE_BYTES }, // Strict 5 MB cap
+  limits: { fileSize: DEFAULT_MAX_FILE_SIZE_BYTES }, // Strict 50 KB cap
 });
+
+const OBSOLETE_DEFAULT_TYPES = new Set([
+  'RESUME_CV',
+  'COLLEGE_ID_CARD',
+  'ACADEMIC_MARKSHEET',
+]);
 
 const DEFAULT_REQUIREMENTS = [
   {
     documentType: 'PASSPORT_PHOTO',
     title: 'Passport-Size Photograph',
     description: 'Clear recent passport-size photograph on a plain background.',
-    instructions: 'Upload JPG or PNG (max 5 MB).',
+    instructions:
+      'Upload JPG or JPEG only (max 50 KB). Large JPG/JPEG images are automatically compressed before upload.',
     isMandatory: true,
-    acceptedMimeTypes: ['image/jpeg', 'image/png'],
-  },
-  {
-    documentType: 'RESUME_CV',
-    title: 'Resume / Curriculum Vitae',
-    description: 'Updated academic and technical resume.',
-    instructions: 'Upload PDF (max 5 MB).',
-    isMandatory: true,
-    acceptedMimeTypes: ['application/pdf'],
-  },
-  {
-    documentType: 'COLLEGE_ID_CARD',
-    title: 'College Identity Card',
-    description: 'Valid college/university student ID card.',
-    instructions: 'Upload PDF, JPG, or PNG (max 5 MB).',
-    isMandatory: true,
-    acceptedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
-  },
-  {
-    documentType: 'ACADEMIC_MARKSHEET',
-    title: 'Latest Academic Marksheet',
-    description: 'Most recent semester/year marksheet or grade card.',
-    instructions: 'Upload PDF, JPG, or PNG (max 5 MB).',
-    isMandatory: true,
-    acceptedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
+    acceptedMimeTypes: ['image/jpeg'],
+    maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
   },
   {
     documentType: 'IDENTITY_PROOF',
-    title: 'Identity Proof (Masked / Alternative ID)',
+    title: 'Identity Proof (Masked Aadhaar / Accepted ID)',
     description:
-      'College bonafide, Voter ID, Driving License, Passport, or Masked Aadhaar where permitted.',
-    instructions: 'Do not upload unmasked Aadhaar unless explicitly required. Upload PDF/JPG/PNG.',
-    isMandatory: false,
-    acceptedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
+      'Masked Aadhaar (last 4 digits visible only), College ID, Voter ID, Driving License, or Passport.',
+    instructions:
+      'Do not upload unmasked Aadhaar. Upload JPG/JPEG (auto-compressed) or a legible PDF within 50 KB.',
+    isMandatory: true,
+    acceptedMimeTypes: ['image/jpeg', 'application/pdf'],
+    maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
   },
 ];
 
 async function ensureDefaultRequirements(actorUid = 'SYSTEM'): Promise<DocumentRequirementRecord[]> {
   const snap = await adminDb.collection('documentRequirements').get();
+  const now = new Date().toISOString();
+
   if (!snap.empty) {
-    return snap.docs.map((d) => d.data() as DocumentRequirementRecord);
+    const existing = snap.docs.map((d) => d.data() as DocumentRequirementRecord);
+    const batch = adminDb.batch();
+    let dirty = false;
+
+    const kept: DocumentRequirementRecord[] = [];
+    for (const req of existing) {
+      if (OBSOLETE_DEFAULT_TYPES.has(req.documentType)) {
+        // Remove obsolete requirement definitions only; historical candidate uploads & audit logs are preserved.
+        batch.delete(adminDb.collection('documentRequirements').doc(req.id));
+        dirty = true;
+        continue;
+      }
+
+      const targetDef = DEFAULT_REQUIREMENTS.find((d) => d.documentType === req.documentType);
+      if (
+        targetDef &&
+        (req.maxFileSizeBytes !== targetDef.maxFileSizeBytes ||
+          req.isMandatory !== targetDef.isMandatory ||
+          JSON.stringify(req.acceptedMimeTypes) !== JSON.stringify(targetDef.acceptedMimeTypes))
+      ) {
+        const updated: DocumentRequirementRecord = {
+          ...req,
+          title: targetDef.title,
+          description: targetDef.description,
+          instructions: targetDef.instructions,
+          isMandatory: targetDef.isMandatory,
+          acceptedMimeTypes: [...targetDef.acceptedMimeTypes],
+          maxFileSizeBytes: targetDef.maxFileSizeBytes,
+          updatedAt: now,
+        };
+        batch.set(adminDb.collection('documentRequirements').doc(req.id), updated);
+        kept.push(updated);
+        dirty = true;
+      } else {
+        kept.push(req);
+      }
+    }
+
+    for (const def of DEFAULT_REQUIREMENTS) {
+      if (!kept.some((r) => r.documentType === def.documentType)) {
+        const id = crypto.randomUUID();
+        const rec: DocumentRequirementRecord = {
+          id,
+          documentType: def.documentType,
+          title: def.title,
+          description: def.description,
+          instructions: def.instructions,
+          isMandatory: def.isMandatory,
+          acceptedMimeTypes: [...def.acceptedMimeTypes],
+          maxFileSizeBytes: def.maxFileSizeBytes,
+          maxFiles: 1,
+          requiresVerification: true,
+          alternativeDocuments: [],
+          requiresExpiryDate: false,
+          scopeType: 'GLOBAL',
+          scopeId: null,
+          createdBy: actorUid,
+          createdAt: now,
+          updatedAt: now,
+        };
+        batch.set(adminDb.collection('documentRequirements').doc(id), rec);
+        kept.push(rec);
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      await batch.commit();
+    }
+    return kept;
   }
 
-  const now = new Date().toISOString();
   const batch = adminDb.batch();
   const created: DocumentRequirementRecord[] = [];
   for (const item of DEFAULT_REQUIREMENTS) {
@@ -100,7 +156,7 @@ async function ensureDefaultRequirements(actorUid = 'SYSTEM'): Promise<DocumentR
       instructions: item.instructions,
       isMandatory: item.isMandatory,
       acceptedMimeTypes: [...item.acceptedMimeTypes],
-      maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
+      maxFileSizeBytes: item.maxFileSizeBytes,
       maxFiles: 1,
       requiresVerification: true,
       alternativeDocuments: [],
@@ -479,9 +535,11 @@ documentRouter.post(
 
       const maxBytes = requirement.maxFileSizeBytes || DEFAULT_MAX_FILE_SIZE_BYTES;
       if (req.file.size > maxBytes) {
-        throw Errors.badRequest(
-          `File size exceeds maximum allowed (${Math.round(maxBytes / (1024 * 1024))} MB).`
-        );
+        const limitLabel =
+          maxBytes >= 1024 * 1024
+            ? `${Math.round(maxBytes / (1024 * 1024))} MB`
+            : `${Math.round(maxBytes / 1024)} KB`;
+        throw Errors.badRequest(`File size exceeds maximum allowed (${limitLabel}).`);
       }
 
       // Validate actual magic bytes instead of trusting browser MIME/extension
