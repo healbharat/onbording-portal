@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { useAuth } from '@/context/AuthContext';
-import { apiRequest } from '@/lib/api';
+import { ApiClientError, apiRequest } from '@/lib/api';
 import { auth } from '@/lib/firebase';
 
 const changePassSchema = z
@@ -35,6 +35,8 @@ export function ChangePasswordStepPage() {
   const navigate = useNavigate();
   const [showPass, setShowPass] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [passwordUpdatedInAuth, setPasswordUpdatedInAuth] = React.useState(false);
+  const [recovering, setRecovering] = React.useState(false);
 
   const {
     register,
@@ -55,28 +57,82 @@ export function ChangePasswordStepPage() {
   const newPass = watch('newPassword') || '';
   const strength = evaluatePasswordStrength(newPass);
 
+  const completeBackendPasswordChange = async (recoveryOnly = false) => {
+    try {
+      await apiRequest(
+        '/auth/complete-password-change',
+        {
+          method: 'POST',
+          body: JSON.stringify({ recoveryOnly }),
+        },
+        { forceRefreshToken: true }
+      );
+    } catch (err) {
+      // Right after updatePassword, Firebase Auth may need a moment for the refreshed token to settle
+      if (err instanceof ApiClientError && (err.status === 401 || err.code === 'SESSION_REVOKED')) {
+        await new Promise((r) => setTimeout(r, 400));
+        await apiRequest(
+          '/auth/complete-password-change',
+          {
+            method: 'POST',
+            body: JSON.stringify({ recoveryOnly }),
+          },
+          { forceRefreshToken: true }
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const session = await refreshSession(true);
+    const nextStep = session?.setupStep;
+    if (nextStep === 'COMPLETED') {
+      navigate('/student/dashboard', { replace: true });
+    } else {
+      navigate('/student/setup/profile', { replace: true });
+    }
+  };
+
+  const handleCompleteRecovery = async (recoveryOnly = false) => {
+    setErrorMsg(null);
+    setRecovering(true);
+    try {
+      await completeBackendPasswordChange(recoveryOnly);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to sync your password-change status. Please try again.'
+      );
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   const onSubmit = async (values: FormValues) => {
     setErrorMsg(null);
     const fbUser = auth.currentUser;
     if (!fbUser || !fbUser.email) return;
 
+    let updatedAuth = passwordUpdatedInAuth;
     try {
-      const cred = EmailAuthProvider.credential(fbUser.email, values.currentPassword);
-      await reauthenticateWithCredential(fbUser, cred);
-      await updatePassword(fbUser, values.newPassword);
+      if (!updatedAuth) {
+        const cred = EmailAuthProvider.credential(fbUser.email, values.currentPassword);
+        await reauthenticateWithCredential(fbUser, cred);
+        await updatePassword(fbUser, values.newPassword);
+        updatedAuth = true;
+        setPasswordUpdatedInAuth(true);
+      }
 
-      await apiRequest(
-        '/auth/complete-password-change',
-        { method: 'POST' },
-        { forceRefreshToken: true }
-      );
-
-      await refreshSession(true);
-      navigate('/student/setup/profile', { replace: true });
+      await completeBackendPasswordChange(false);
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
         setErrorMsg('Current temporary password is incorrect.');
+      } else if (updatedAuth) {
+        setErrorMsg(
+          'Your password was updated in Firebase Auth, but saving your account state failed. Click "Complete Account Update" below to finish without re-entering your password.'
+        );
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to update password.');
       }
@@ -167,9 +223,33 @@ export function ChangePasswordStepPage() {
             </div>
           </div>
 
-          <Button type="submit" variant="secondary" className="w-full" loading={isSubmitting}>
-            Update Password &amp; Continue
-          </Button>
+          {passwordUpdatedInAuth ? (
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              loading={recovering}
+              onClick={() => void handleCompleteRecovery(false)}
+            >
+              Complete Account Update
+            </Button>
+          ) : (
+            <>
+              <Button type="submit" variant="secondary" className="w-full" loading={isSubmitting}>
+                Update Password &amp; Continue
+              </Button>
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  disabled={recovering}
+                  onClick={() => void handleCompleteRecovery(true)}
+                  className="text-xs font-medium text-[#2563EB] hover:underline disabled:opacity-50"
+                >
+                  {recovering ? 'Checking password status...' : 'Already changed your password? Sync account status'}
+                </button>
+              </div>
+            </>
+          )}
         </form>
       </CardContent>
     </Card>

@@ -565,4 +565,63 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     expect(csUpdate.status).toBe(200);
     expect(csUpdate.body.data.companyLegalName).toBe('Heal Bharat Services LLP');
   });
+
+  it('Password change persistence, logout/relogin non-loop, and interrupted-update recovery', async () => {
+    const adminAuthHeader = seedAdmin();
+
+    const createRes = await request(app)
+      .post('/api/v1/admin/candidates')
+      .set('Authorization', adminAuthHeader)
+      .send({
+        email: 'loopcheck@example.com',
+        temporaryPassword: 'TempPass@2026',
+        firstName: 'Loop',
+        lastName: 'Check',
+      });
+    expect(createRes.status).toBe(201);
+    const uid = createRes.body.data.candidate.uid as string;
+    const studentToken = `Bearer uid:${uid}`;
+
+    // Verify email first
+    authUsers.get(uid)!.emailVerified = true;
+    await request(app).post('/api/v1/auth/sync-email-verification').set('Authorization', studentToken);
+
+    // Recovery mode must reject if Firebase Auth password was NOT actually updated after creation
+    const prematureRecovery = await request(app)
+      .post('/api/v1/auth/complete-password-change')
+      .set('Authorization', studentToken)
+      .send({ recoveryOnly: true });
+    expect(prematureRecovery.status).toBe(400);
+
+    // Simulate interrupted update: Firebase Auth tokensValidAfterTime advanced (> 5s after creation),
+    // and now recovery succeeds and persists mustChangePassword=false + firstLoginCompleted=true
+    const createdMs = new Date(store.users.get(uid)!.createdAt as string).getTime();
+    authUsers.get(uid)!.tokensValidAfterTime = new Date(createdMs + 15_000).toISOString();
+
+    const completeRes = await request(app)
+      .post('/api/v1/auth/complete-password-change')
+      .set('Authorization', studentToken)
+      .send({ recoveryOnly: true });
+    expect(completeRes.status).toBe(200);
+    expect(completeRes.body.data.user.mustChangePassword).toBe(false);
+    expect(completeRes.body.data.user.firstLoginCompleted).toBe(true);
+    expect(completeRes.body.data.user.passwordChangedAt).toBeTruthy();
+    expect(completeRes.body.data.setupStep).toBe('CREATE_PROFILE');
+    expect(store.candidates.get(uid)!.currentSetupStep).toBe('CREATE_PROFILE');
+
+    // Ordinary relogin (/auth/first-login) and page refresh (/auth/me) must NEVER reset mustChangePassword
+    const reloginRes = await request(app)
+      .post('/api/v1/auth/first-login')
+      .set('Authorization', studentToken);
+    expect(reloginRes.status).toBe(200);
+    expect(reloginRes.body.data.user.mustChangePassword).toBe(false);
+    expect(reloginRes.body.data.setupStep).toBe('CREATE_PROFILE');
+
+    const refreshRes = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', studentToken);
+    expect(refreshRes.status).toBe(200);
+    expect(refreshRes.body.data.user.mustChangePassword).toBe(false);
+    expect(refreshRes.body.data.setupStep).toBe('CREATE_PROFILE');
+  });
 });

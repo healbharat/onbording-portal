@@ -58,12 +58,12 @@ export function LoginPage({ mode }: { mode: AppRole }) {
         return;
       }
 
-      await refreshSession(true);
+      const session = await refreshSession(true);
 
       if (isAdmin) {
         navigate('/admin/dashboard', { replace: true });
       } else {
-        const step = res.data.setupStep;
+        const step = session?.setupStep || res.data.setupStep;
         if (step === 'VERIFY_EMAIL') navigate('/student/setup/verify-email', { replace: true });
         else if (step === 'CHANGE_PASSWORD') navigate('/student/setup/change-password', { replace: true });
         else if (step === 'CREATE_PROFILE') navigate('/student/setup/profile', { replace: true });

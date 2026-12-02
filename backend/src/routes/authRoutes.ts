@@ -155,6 +155,17 @@ authRouter.post('/sync-email-verification', authenticate, async (req, res, next)
 authRouter.post('/complete-password-change', authenticate, async (req, res, next) => {
   try {
     const { uid, user, role, token } = req.auth!;
+    const recoveryOnly = Boolean((req.body as { recoveryOnly?: boolean } | undefined)?.recoveryOnly);
+
+    // Idempotent return if already completed
+    if (!user.mustChangePassword) {
+      sendSuccess(res, {
+        user,
+        setupStep: role === 'STUDENT' ? resolveSetupStep(user) : 'COMPLETED',
+      });
+      return;
+    }
+
     const authUser = await adminAuth.getUser(uid);
 
     // Verify using trusted Firebase Auth state:
@@ -165,12 +176,18 @@ authRouter.post('/complete-password-change', authenticate, async (req, res, next
       ? new Date(authUser.tokensValidAfterTime).getTime()
       : 0;
 
-    // Require that the user has authenticated recently (within last 15 minutes) OR tokensValidAfterTime is after creation
-    const fiveMinutesAgo = Date.now() - 15 * 60 * 1000;
-    const hasRecentAuth = authTimeMs >= fiveMinutesAgo && authTimeMs >= accountCreatedMs - 1000;
+    const fifteenMinutesAgo = Date.now() - 15 * 60 * 1000;
+    const hasRecentAuth = authTimeMs >= fifteenMinutesAgo && authTimeMs >= accountCreatedMs - 1000;
     const hasPostCreationTokenUpdate = tokensValidAfterMs > accountCreatedMs;
+    const hasVerifiedPostCreationPasswordUpdate = tokensValidAfterMs > accountCreatedMs + 5000;
 
-    if (!hasRecentAuth && !hasPostCreationTokenUpdate) {
+    if (recoveryOnly) {
+      if (!hasVerifiedPostCreationPasswordUpdate || !hasRecentAuth) {
+        throw Errors.badRequest(
+          'No prior Firebase password update was detected. Please change your temporary password using the form.'
+        );
+      }
+    } else if (!hasRecentAuth && !hasPostCreationTokenUpdate) {
       throw Errors.badRequest(
         'Password change could not be verified from authentication state. Please reauthenticate and update your password.'
       );
@@ -179,13 +196,19 @@ authRouter.post('/complete-password-change', authenticate, async (req, res, next
     const now = new Date().toISOString();
     const updatedUser: UserRecord = {
       ...user,
+      firstLoginCompleted: true,
+      firstLoginAt: user.firstLoginAt || now,
       mustChangePassword: false,
       passwordChangedAt: now,
       updatedAt: now,
     };
     updatedUser.accountSetupStatus = resolveAccountSetupStatus(updatedUser);
+    const nextSetupStep = role === 'STUDENT' ? resolveSetupStep(updatedUser) : 'COMPLETED';
 
-    await adminDb.collection('users').doc(uid).update({
+    const batch = adminDb.batch();
+    batch.update(adminDb.collection('users').doc(uid), {
+      firstLoginCompleted: true,
+      firstLoginAt: updatedUser.firstLoginAt,
       mustChangePassword: false,
       passwordChangedAt: now,
       accountSetupStatus: updatedUser.accountSetupStatus,
@@ -193,24 +216,32 @@ authRouter.post('/complete-password-change', authenticate, async (req, res, next
     });
 
     if (role === 'STUDENT') {
-      await adminDb.collection('candidates').doc(uid).update({
-        currentSetupStep: resolveSetupStep(updatedUser),
-        updatedAt: now,
-      });
+      const candRef = adminDb.collection('candidates').doc(uid);
+      const candSnap = await candRef.get();
+      if (candSnap.exists) {
+        batch.update(candRef, {
+          currentSetupStep: nextSetupStep,
+          updatedAt: now,
+        });
+      }
     }
+
+    await batch.commit();
 
     await recordAuditLog({
       eventType: 'PASSWORD_CHANGED',
       actorUid: uid,
       actorRole: role,
       targetUid: uid,
-      action: 'Completed mandatory password change',
+      action: recoveryOnly
+        ? 'Recovered and completed mandatory password change state'
+        : 'Completed mandatory password change',
       requestId: req.requestId,
     });
 
     sendSuccess(res, {
       user: updatedUser,
-      setupStep: resolveSetupStep(updatedUser),
+      setupStep: nextSetupStep,
     });
   } catch (err) {
     next(err);

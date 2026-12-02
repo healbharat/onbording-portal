@@ -1,34 +1,48 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProtectedRoute } from '../src/components/auth/RouteGuards';
 import { AuthProvider } from '../src/context/AuthContext';
 import { LoginPage } from '../src/pages/auth/LoginPage';
+
+const mockAuth = vi.hoisted(() => ({
+  currentUser: null as null | { uid: string; email: string; getIdToken: (force?: boolean) => Promise<string> },
+}));
 
 vi.mock('firebase/auth', async () => {
   const actual = await vi.importActual<typeof import('firebase/auth')>('firebase/auth');
   return {
     ...actual,
-    getAuth: () => ({ currentUser: null }),
-    onIdTokenChanged: (_auth: unknown, cb: (u: null) => void) => {
-      cb(null);
+    getAuth: () => mockAuth,
+    onAuthStateChanged: (_auth: unknown, cb: (u: typeof mockAuth.currentUser) => void) => {
+      cb(mockAuth.currentUser);
+      return () => {};
+    },
+    onIdTokenChanged: (_auth: unknown, cb: (u: typeof mockAuth.currentUser) => void) => {
+      cb(mockAuth.currentUser);
       return () => {};
     },
   };
 });
 
-function renderWithProviders(ui: React.ReactNode) {
+function renderWithProviders(ui: React.ReactNode, initialEntries = ['/']) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <AuthProvider>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
       </AuthProvider>
     </QueryClientProvider>
   );
 }
 
 describe('Heal Bharat WorkDesk UI', () => {
+  beforeEach(() => {
+    mockAuth.currentUser = null;
+    vi.restoreAllMocks();
+  });
+
   it('renders Student login page with exact branding and no public Sign Up button', () => {
     renderWithProviders(<LoginPage mode="STUDENT" />);
     expect(screen.getByText('Welcome to Heal Bharat WorkDesk')).toBeInTheDocument();
@@ -46,5 +60,104 @@ describe('Heal Bharat WorkDesk UI', () => {
       screen.getByText(/Securely manage candidate accounts, profiles and onboarding operations/i)
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /sign up/i })).not.toBeInTheDocument();
+  });
+
+  it('routes student with mustChangePassword=false and profileCompleted=false to profile setup, not change-password', async () => {
+    mockAuth.currentUser = {
+      uid: 'stu-1',
+      email: 'stu1@example.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: {
+          user: {
+            uid: 'stu-1',
+            email: 'stu1@example.com',
+            role: 'STUDENT',
+            accountStatus: 'ACTIVE',
+            accountSetupStatus: 'PROFILE_INCOMPLETE',
+            emailVerified: true,
+            firstLoginCompleted: true,
+            mustChangePassword: false,
+            profileCompleted: false,
+            permissions: [],
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+          candidate: null,
+          setupStep: 'CREATE_PROFILE',
+        },
+      }),
+    } as Response);
+
+    renderWithProviders(
+      <Routes>
+        <Route element={<ProtectedRoute allowedRole="STUDENT" requireSetupComplete />}>
+          <Route path="/student/dashboard" element={<div>Student Dashboard</div>} />
+        </Route>
+        <Route path="/student/setup/change-password" element={<div>Change Password Step</div>} />
+        <Route path="/student/setup/profile" element={<div>Create Profile Step</div>} />
+      </Routes>,
+      ['/student/dashboard']
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Create Profile Step')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Change Password Step')).not.toBeInTheDocument();
+  });
+
+  it('allows student with completed setup to access dashboard without change-password loop', async () => {
+    mockAuth.currentUser = {
+      uid: 'stu-2',
+      email: 'stu2@example.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: {
+          user: {
+            uid: 'stu-2',
+            email: 'stu2@example.com',
+            role: 'STUDENT',
+            accountStatus: 'ACTIVE',
+            accountSetupStatus: 'PROFILE_COMPLETED',
+            emailVerified: true,
+            firstLoginCompleted: true,
+            mustChangePassword: false,
+            profileCompleted: true,
+            permissions: [],
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+          candidate: null,
+          setupStep: 'COMPLETED',
+        },
+      }),
+    } as Response);
+
+    renderWithProviders(
+      <Routes>
+        <Route element={<ProtectedRoute allowedRole="STUDENT" requireSetupComplete />}>
+          <Route path="/student/dashboard" element={<div>Student Dashboard</div>} />
+        </Route>
+        <Route path="/student/setup/change-password" element={<div>Change Password Step</div>} />
+      </Routes>,
+      ['/student/dashboard']
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Student Dashboard')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Change Password Step')).not.toBeInTheDocument();
   });
 });
