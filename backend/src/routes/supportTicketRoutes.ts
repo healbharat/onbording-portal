@@ -14,7 +14,12 @@ import { adminDb } from '../config/firebase.js';
 import { authenticate, requireRole, requireSetupComplete } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  notifyAdmins,
+  sendAdminEventEmailSafe,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
 import {
   assertStorageConfigured,
   detectMimeTypeFromMagicBytes,
@@ -123,6 +128,22 @@ supportTicketRouter.post(
       };
 
       await adminDb.collection('supportTickets').doc(id).set(ticket);
+
+      await Promise.all([
+        notifyAdmins({
+          type: 'GENERAL',
+          title: `New Support Ticket (${ticketNumber})`,
+          message: `Candidate ${ticket.candidateId || uid} submitted: ${ticket.subject}`,
+          actionUrl: '/admin/support',
+        }),
+        sendAdminEventEmailSafe({
+          eventKey: 'ADMIN_SUPPORT_TICKET_CREATED',
+          candidateUid: uid,
+          subject: `New Support Ticket ${ticketNumber}: ${ticket.subject}`,
+          html: `<p>Candidate <strong>${ticket.candidateId || uid}</strong> submitted support ticket <strong>${ticketNumber}</strong>: ${ticket.subject}</p>`,
+          text: `Candidate ${ticket.candidateId || uid} submitted support ticket ${ticketNumber}: ${ticket.subject}`,
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'TICKET_CREATED',
@@ -305,13 +326,26 @@ supportTicketRouter.post(
       await batch.commit();
 
       if (!body.isInternalNote) {
-        await createNotification({
-          recipientUid: ticket.requesterUid,
-          type: 'GENERAL',
-          title: `Support Reply (${ticket.ticketNumber})`,
-          message: `HR/Support replied to "${ticket.subject}".`,
-          actionUrl: '/student/support',
-        });
+        await Promise.all([
+          createNotification({
+            recipientUid: ticket.requesterUid,
+            type: 'GENERAL',
+            title: `Support Reply (${ticket.ticketNumber})`,
+            message: `HR/Support replied to "${ticket.subject}".`,
+            actionUrl: '/student/support',
+          }),
+          sendCandidateEventEmailSafe({
+            candidateUid: ticket.requesterUid,
+            eventKey: 'SUPPORT_TICKET_RESPONSE',
+            actionUrl: '/student/support',
+            actionLabel: 'View Support Reply',
+            idempotencyKey: `ticket_reply:${msg.id}`,
+            metaRows: [
+              { label: 'Ticket Number', value: ticket.ticketNumber },
+              { label: 'Subject', value: ticket.subject },
+            ],
+          }),
+        ]);
       }
 
       await recordAuditLog({

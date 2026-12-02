@@ -739,6 +739,10 @@ workflowRouter.post(
       await sendCandidateEventEmailSafe({
         candidateUid: uid,
         eventKey: 'FINAL_ONBOARDING_APPROVAL',
+        actionUrl: '/student/onboarding',
+        actionLabel: 'View Completion Acknowledgement',
+        idempotencyKey: `final_approval:${uid}:${assignment.id}`,
+        metaRows: [{ label: 'Approval Reference', value: approvalRef }],
       });
 
       await recordAuditLog({

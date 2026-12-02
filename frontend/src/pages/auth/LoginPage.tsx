@@ -4,7 +4,7 @@ import type { AppRole } from '@workdesk/shared';
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { Building2, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { useForm } from 'react-hook-form';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { Button } from '@/components/ui/Button';
 import { CompanyFooter, useCompanySettings } from '@/components/ui/CompanyFooter';
@@ -20,14 +20,32 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+function getSafePostLoginPath(candidatePath: string | null | undefined, role: AppRole): string | null {
+  if (!candidatePath || !candidatePath.startsWith('/') || candidatePath.startsWith('//')) {
+    return null;
+  }
+  const requiredPrefix = role === 'ADMIN' ? '/admin/' : '/student/';
+  if (!candidatePath.startsWith(requiredPrefix) || candidatePath.startsWith('/student/login') || candidatePath.startsWith('/admin/login')) {
+    return null;
+  }
+  return candidatePath;
+}
+
 export function LoginPage({ mode }: { mode: AppRole }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { refreshSession } = useAuth();
   const { data: company } = useCompanySettings();
   const [showPassword, setShowPassword] = React.useState(false);
   const [authError, setAuthError] = React.useState<string | null>(null);
 
   const isAdmin = mode === 'ADMIN';
+  const stateFrom = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const rawRedirect =
+    stateFrom?.pathname
+      ? `${stateFrom.pathname}${stateFrom.search || ''}`
+      : searchParams.get('redirect');
 
   const {
     register,
@@ -61,13 +79,17 @@ export function LoginPage({ mode }: { mode: AppRole }) {
       const session = await refreshSession(true);
 
       if (isAdmin) {
-        navigate('/admin/dashboard', { replace: true });
+        navigate(getSafePostLoginPath(rawRedirect, 'ADMIN') || '/admin/dashboard', { replace: true });
       } else {
         const step = session?.setupStep || res.data.setupStep;
         if (step === 'VERIFY_EMAIL') navigate('/student/setup/verify-email', { replace: true });
         else if (step === 'CHANGE_PASSWORD') navigate('/student/setup/change-password', { replace: true });
         else if (step === 'CREATE_PROFILE') navigate('/student/setup/profile', { replace: true });
-        else navigate('/student/dashboard', { replace: true });
+        else {
+          navigate(getSafePostLoginPath(rawRedirect, 'STUDENT') || '/student/dashboard', {
+            replace: true,
+          });
+        }
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'ACCOUNT_DISABLED') {

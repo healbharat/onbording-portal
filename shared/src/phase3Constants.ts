@@ -1,4 +1,4 @@
-export const EMAIL_PROVIDERS = ['NONE', 'SMTP', 'BREVO', 'ZOHO_SMTP'] as const;
+export const EMAIL_PROVIDERS = ['NONE', 'GMAIL', 'SMTP', 'BREVO', 'ZOHO_SMTP'] as const;
 export type EmailProviderType = (typeof EMAIL_PROVIDERS)[number];
 
 export const EMAIL_DELIVERY_STATUSES = [

@@ -17,7 +17,10 @@ import { authenticate, requireRole, requireSetupComplete } from '../middleware/a
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { getCompanySettings } from '../services/companySettingsService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
 import { computeSha256, generateSignedAgreementPdfBuffer } from '../services/pdfService.js';
 import { readPrivateFile, savePrivateFile } from '../services/storageService.js';
 import { completeTaskByProcessCode } from '../services/workflowEngineService.js';
@@ -242,13 +245,27 @@ agreementRouter.post(
 
       await adminDb.collection('candidateAgreements').doc(agrId).set(record);
 
-      await createNotification({
-        recipientUid: candidateUid,
-        type: 'GENERAL',
-        title: `Agreement Assigned: ${tpl.title}`,
-        message: `Please review and electronically sign ${tpl.title} (${agrRefNum}).`,
-        actionUrl: '/student/agreements',
-      });
+      await Promise.all([
+        createNotification({
+          recipientUid: candidateUid,
+          type: 'GENERAL',
+          title: `Agreement Assigned: ${tpl.title}`,
+          message: `Please review and electronically sign ${tpl.title} (${agrRefNum}).`,
+          actionUrl: '/student/agreements',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid,
+          eventKey:
+            tpl.agreementType === 'NDA' ? 'NDA_SIGNING_REMINDER' : 'AGREEMENT_SIGNING_REMINDER',
+          actionUrl: '/student/agreements',
+          actionLabel: 'Review & Sign Agreement',
+          idempotencyKey: `agr_assigned:${record.id}`,
+          metaRows: [
+            { label: 'Agreement', value: tpl.title },
+            { label: 'Reference', value: agrRefNum },
+          ],
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'AGREEMENT_ASSIGNED',

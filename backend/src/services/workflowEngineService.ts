@@ -13,7 +13,10 @@ import {
 import { adminDb } from '../config/firebase.js';
 import { Errors } from '../utils/errors.js';
 import { recordAuditLog } from './auditService.js';
-import { createNotification } from './notificationService.js';
+import {
+  createNotification,
+  sendCandidateEventEmailSafe,
+} from './notificationService.js';
 
 export async function ensureDefaultDpWorkflow(actorUid = 'SYSTEM'): Promise<WorkflowRecord> {
   const snap = await adminDb
@@ -227,6 +230,7 @@ export async function recalculateAndUnlockWorkflow(
   const now = new Date().toISOString();
   const batch = adminDb.batch();
 
+  const unlockedStudentTasks: CandidateTaskItem[] = [];
   for (const task of tasks) {
     if (task.status === 'LOCKED' && areTaskDependenciesSatisfied(task, tasks)) {
       task.status = 'NOT_STARTED';
@@ -235,6 +239,9 @@ export async function recalculateAndUnlockWorkflow(
         status: 'NOT_STARTED',
         updatedAt: now,
       });
+      if (task.responsibleParty === 'STUDENT' && task.processCode !== 'DP01') {
+        unlockedStudentTasks.push(task);
+      }
     }
   }
 
@@ -269,6 +276,27 @@ export async function recalculateAndUnlockWorkflow(
   }
 
   await batch.commit();
+
+  for (const task of unlockedStudentTasks) {
+    const actionUrl =
+      task.processCode === 'DP04'
+        ? '/student/documents'
+        : task.processCode === 'DP06' || task.processCode === 'DP07'
+        ? '/student/agreements'
+        : '/student/onboarding';
+    await sendCandidateEventEmailSafe({
+      candidateUid,
+      eventKey: 'PENDING_TASK_REMINDER',
+      actionUrl,
+      actionLabel: `Complete ${task.processCode}`,
+      idempotencyKey: `task_unlocked:${assignmentId}:${task.processCode}`,
+      variables: {
+        taskName: `${task.processCode}: ${task.title}`,
+      },
+      metaRows: [{ label: 'Unlocked Stage', value: `${task.processCode} — ${task.title}` }],
+    });
+  }
+
   return { progressPercentage, currentProcessCode };
 }
 

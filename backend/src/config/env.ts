@@ -6,7 +6,11 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',
   port: Number(process.env.PORT || 5000),
-  appBaseUrl: process.env.APP_BASE_URL || 'http://localhost:5173',
+  appBaseUrl:
+    process.env.APP_BASE_URL ||
+    (process.env.NODE_ENV === 'production'
+      ? 'https://heal-bharat-workdesk.web.app'
+      : 'http://localhost:5173'),
   corsOrigin: (process.env.CORS_ORIGIN || 'http://localhost:5173')
     .split(',')
     .map((s) => s.trim())
@@ -27,12 +31,23 @@ export const env = {
   tempPasswordExpiryHours: Number(process.env.TEMP_PASSWORD_EXPIRY_HOURS || 72),
   requireMfaForAdminsInProd: process.env.REQUIRE_MFA_FOR_ADMINS_IN_PROD !== 'false',
 
-  // Email Provider Configuration (NONE | SMTP | BREVO | ZOHO_SMTP)
+  // Email Provider Configuration (NONE | GMAIL | SMTP | BREVO | ZOHO_SMTP)
   emailProvider: (process.env.EMAIL_PROVIDER || 'NONE').toUpperCase(),
-  smtpHost: process.env.SMTP_HOST || '',
-  smtpPort: Number(process.env.SMTP_PORT || 587),
-  smtpSecure: process.env.SMTP_SECURE === 'true',
-  smtpUser: process.env.SMTP_USER || '',
+  smtpHost:
+    process.env.SMTP_HOST ||
+    ((process.env.EMAIL_PROVIDER || '').toUpperCase() === 'GMAIL' ? 'smtp.gmail.com' : ''),
+  smtpPort: Number(
+    process.env.SMTP_PORT || ((process.env.EMAIL_PROVIDER || '').toUpperCase() === 'GMAIL' ? 465 : 587)
+  ),
+  smtpSecure:
+    process.env.SMTP_SECURE !== undefined && process.env.SMTP_SECURE !== ''
+      ? process.env.SMTP_SECURE === 'true'
+      : (process.env.EMAIL_PROVIDER || '').toUpperCase() === 'GMAIL',
+  smtpUser:
+    process.env.SMTP_USER ||
+    ((process.env.EMAIL_PROVIDER || '').toUpperCase() === 'GMAIL'
+      ? 'support.healbharat@gmail.com'
+      : ''),
   smtpPass: process.env.SMTP_PASS || '',
   emailFrom: process.env.EMAIL_FROM || 'support.healbharat@gmail.com',
   emailFromName: process.env.EMAIL_FROM_NAME || 'Heal Bharat WorkDesk',
@@ -55,6 +70,20 @@ export function isEmailProviderConfigured(): boolean {
       env.smtpPass &&
       env.emailFrom
   );
+}
+
+export function getSafeEmailConfigStatus() {
+  return {
+    configured: isEmailProviderConfigured(),
+    provider: env.emailProvider,
+    host: env.smtpHost || 'Not configured',
+    port: env.smtpPort,
+    secure: env.smtpSecure,
+    fromEmail: env.emailFrom,
+    fromName: env.emailFromName,
+    hasUser: Boolean(env.smtpUser),
+    hasPass: Boolean(env.smtpPass),
+  };
 }
 
 export function isMalwareScannerConfigured(): boolean {

@@ -17,7 +17,7 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { validateBody, validateQuery } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { generateCandidateId } from '../services/candidateIdService.js';
-import { sendEmail } from '../services/emailService.js';
+import { sendEmail, sendTemplatedEmail } from '../services/emailService.js';
 import { createNotification } from '../services/notificationService.js';
 import { Errors } from '../utils/errors.js';
 import { sendSuccess } from '../utils/response.js';
@@ -146,11 +146,20 @@ adminCandidateRouter.post(
           resetLink = undefined;
         }
 
-        const emailResult = await sendEmail({
+        const emailResult = await sendTemplatedEmail({
+          eventKey: 'STUDENT_ACCOUNT_INVITATION',
           to: email,
-          subject: 'Heal Bharat WorkDesk - Account Invitation',
-          html: `<p>Your Heal Bharat WorkDesk account (${candidateId}) has been created.</p>`,
-          text: `Your Heal Bharat WorkDesk account (${candidateId}) has been created.`,
+          candidateUid: authUser.uid,
+          candidateId,
+          candidateName: candidateId,
+          actionUrl: '/student/login',
+          actionLabel: 'Activate Student Account',
+          idempotencyKey: `account_invite:${authUser.uid}`,
+          metaRows: [{ label: 'Portal Login', value: 'Student Login' }],
+          variables: {
+            candidateName: 'Candidate',
+            candidateId,
+          },
         });
 
         const invitation: AccountInvitation = {

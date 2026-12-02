@@ -14,6 +14,7 @@ import { adminDb } from '../config/firebase.js';
 export interface EmailSendResult {
   configured: boolean;
   sent: boolean;
+  deduplicated?: boolean;
   logId?: string;
   providerReference?: string | null;
   message: string;
@@ -27,120 +28,275 @@ export interface EmailPayload {
   templateId?: string;
   eventKey?: string;
   candidateUid?: string | null;
+  candidateId?: string | null;
+  candidateName?: string | null;
+  actionUrl?: string | null;
+  actionLabel?: string | null;
+  idempotencyKey?: string | null;
+  metaRows?: Array<{ label: string; value: string }>;
+  skipBrandWrapper?: boolean;
 }
 
 const DEFAULT_TEMPLATES: Record<EmailTemplateEvent, { name: string; subject: string; body: string }> = {
   STUDENT_ACCOUNT_INVITATION: {
     name: 'Student Account Invitation',
     subject: 'Welcome to {{companyName}} — Your WorkDesk Account ({{candidateId}})',
-    body: '<p>Hello,</p><p>Your candidate account (<strong>{{candidateId}}</strong>) has been provisioned on Heal Bharat WorkDesk. Sign in at <a href="{{portalUrl}}">{{portalUrl}}</a> using the temporary credentials shared securely by your administrator.</p>',
+    body: '<p>Hello {{candidateName}},</p><p>Your candidate account (<strong>{{candidateId}}</strong>) has been created on Heal Bharat WorkDesk. Sign in using the credentials shared securely by your administrator to complete your onboarding setup.</p>',
   },
   EMAIL_VERIFICATION: {
     name: 'Email Verification',
-    subject: 'Verify your email address — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>Please verify your registered email address in Heal Bharat WorkDesk to proceed with your account setup.</p>',
+    subject: 'Verify Your Email Address | Heal Bharat WorkDesk',
+    body: '<p>Hello {{candidateName}},</p><p>Please verify your registered email address in Heal Bharat WorkDesk to proceed with your onboarding setup.</p>',
   },
   PASSWORD_RESET: {
     name: 'Password Reset',
-    subject: 'Password Reset Request — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>A password reset was requested for your WorkDesk account. Visit <a href="{{portalUrl}}">{{portalUrl}}</a> if you initiated this request.</p>',
+    subject: 'Password Reset Request | Heal Bharat WorkDesk',
+    body: '<p>Hello {{candidateName}},</p><p>A password reset was requested for your WorkDesk account. If you initiated this request, sign in or complete your reset in the portal.</p>',
   },
   PROFILE_COMPLETION_REMINDER: {
     name: 'Profile Completion Reminder',
-    subject: 'Action Required: Complete your candidate profile ({{candidateId}})',
-    body: '<p>Hello {{candidateName}},</p><p>Please complete and submit your candidate profile at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Action Required | Complete Your Candidate Profile ({{candidateId}})',
+    body: '<p>Hello {{candidateName}},</p><p>Please complete and submit your candidate profile so HR can proceed with your Offer Letter and onboarding steps.</p>',
   },
   PROFILE_SUBMISSION_CONFIRMATION: {
     name: 'Profile Submission Confirmation',
-    subject: 'Profile Submitted Successfully — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>Your candidate profile ({{candidateId}}) has been submitted. Our HR team will assign your onboarding workflow shortly.</p>',
+    subject: 'Profile Submitted Successfully | Heal Bharat WorkDesk',
+    body: '<p>Hello {{candidateName}},</p><p>Your candidate profile (<strong>{{candidateId}}</strong>) has been submitted. Our HR team will review your profile and issue your Offer Letter shortly.</p>',
   },
   WORKFLOW_ASSIGNED: {
     name: 'Onboarding Workflow Assigned',
-    subject: 'Onboarding Workflow Assigned — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>Your DP01–DP10 onboarding workflow has been assigned. Log in at <a href="{{portalUrl}}">{{portalUrl}}</a> to begin.</p>',
+    subject: 'Action Required | Complete Your Onboarding ({{candidateId}})',
+    body: '<p>Hello {{candidateName}},</p><p>Your DP01–DP10 onboarding workflow has been assigned. Please sign in to complete your next required step.</p>',
   },
   OFFER_LETTER_ISSUED: {
     name: 'Offer Letter Issued',
-    subject: 'Internship Offer Letter Issued — {{designation}}',
-    body: '<p>Hello {{candidateName}},</p><p>Your internship offer letter for <strong>{{designation}}</strong> is ready for review at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Heal Bharat WorkDesk | Your Offer Letter Is Ready ({{designation}})',
+    body: '<p>Hello {{candidateName}},</p><p>Congratulations! Your official internship Offer Letter for <strong>{{designation}}</strong> has been issued. Please review the terms and respond in Heal Bharat WorkDesk.</p>',
   },
   OFFER_ACCEPTANCE_CONFIRMATION: {
     name: 'Offer Acceptance Confirmation',
-    subject: 'Offer Letter Accepted — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>Thank you for accepting your internship offer. Please continue with your remaining onboarding steps.</p>',
+    subject: 'Offer Letter Accepted | Heal Bharat WorkDesk',
+    body: '<p>Hello {{candidateName}},</p><p>Thank you for accepting your internship offer for <strong>{{designation}}</strong>. Please continue with your remaining onboarding stages.</p>',
   },
   OFFER_EXPIRY_REMINDER: {
     name: 'Offer Expiry Reminder',
-    subject: 'Reminder: Your Offer Letter expires on {{dueDate}}',
-    body: '<p>Hello {{candidateName}},</p><p>Your offer letter is due for response by <strong>{{dueDate}}</strong>.</p>',
+    subject: 'Action Required | Your Offer Letter Expires on {{dueDate}}',
+    body: '<p>Hello {{candidateName}},</p><p>This is a reminder that your Offer Letter is due for response by <strong>{{dueDate}}</strong>. Please review and respond before the deadline.</p>',
   },
   PENDING_TASK_REMINDER: {
     name: 'Pending Onboarding Task Reminder',
-    subject: 'Reminder: Pending Onboarding Task ({{taskName}})',
-    body: '<p>Hello {{candidateName}},</p><p>Please complete <strong>{{taskName}}</strong> at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Action Required | Complete Your Onboarding ({{taskName}})',
+    body: '<p>Hello {{candidateName}},</p><p>Your onboarding task <strong>{{taskName}}</strong> is now ready for your action. Please open Heal Bharat WorkDesk to complete it.</p>',
   },
   DOCUMENT_UPLOAD_CONFIRMATION: {
     name: 'Document Upload Confirmation',
-    subject: 'Documents Submitted for Verification — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>Your mandatory documents have been submitted and are now queued for HR verification.</p>',
+    subject: 'Document Verification Update | Documents Submitted for Review',
+    body: '<p>Hello {{candidateName}},</p><p>Your mandatory onboarding documents have been submitted and are now queued for HR verification.</p>',
   },
   DOCUMENT_REJECTED: {
     name: 'Document Rejected',
-    subject: 'Action Required: Document Rejected ({{taskName}})',
-    body: '<p>Hello {{candidateName}},</p><p>Your document could not be verified. Reason: {{rejectionReason}}. Please upload a corrected document at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Document Verification Update | Action Required on {{taskName}}',
+    body: '<p>Hello {{candidateName}},</p><p>Your submitted document could not be verified. Reason: <strong>{{rejectionReason}}</strong>. Please upload a corrected document in Heal Bharat WorkDesk.</p>',
   },
   DOCUMENT_REUPLOAD_REQUEST: {
     name: 'Document Re-upload Request',
-    subject: 'Re-upload Requested: {{taskName}}',
-    body: '<p>Hello {{candidateName}},</p><p>HR requested a re-upload: {{rejectionReason}}.</p>',
+    subject: 'Document Verification Update | Re-upload Requested ({{taskName}})',
+    body: '<p>Hello {{candidateName}},</p><p>HR requested a re-upload for <strong>{{taskName}}</strong>. Remarks: {{rejectionReason}}.</p>',
   },
   DOCUMENT_VERIFICATION_COMPLETED: {
     name: 'Document Verification Completed',
-    subject: 'All Mandatory Documents Verified — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>All your mandatory documents have been verified. You may now proceed to agreement signing.</p>',
+    subject: 'Document Verification Update | All Mandatory Documents Verified',
+    body: '<p>Hello {{candidateName}},</p><p>All your mandatory onboarding documents have been verified by HR. You may now proceed to your next onboarding step.</p>',
   },
   NDA_SIGNING_REMINDER: {
     name: 'NDA Signing Reminder',
-    subject: 'Action Required: Sign Confidentiality & NDA Agreement',
-    body: '<p>Hello {{candidateName}},</p><p>Please review and electronically sign your NDA at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Action Required | Sign Your Confidentiality & NDA Agreement',
+    body: '<p>Hello {{candidateName}},</p><p>Your Confidentiality &amp; Non-Disclosure Agreement (NDA) is ready for electronic signature in Heal Bharat WorkDesk.</p>',
   },
   AGREEMENT_SIGNING_REMINDER: {
     name: 'Internship Agreement Signing Reminder',
-    subject: 'Action Required: Sign Internship Agreement',
-    body: '<p>Hello {{candidateName}},</p><p>Please review and sign your Internship Agreement at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Action Required | Sign Your Internship Agreement',
+    body: '<p>Hello {{candidateName}},</p><p>Your Internship Agreement is ready for review and electronic signature in Heal Bharat WorkDesk.</p>',
   },
   FINAL_DECLARATION_REMINDER: {
     name: 'Final Declaration Reminder',
-    subject: 'Action Required: Submit Final Candidate Declaration (DP09)',
-    body: '<p>Hello {{candidateName}},</p><p>Please submit your Final Candidate Declaration at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Action Required | Submit Final Candidate Declaration (DP09)',
+    body: '<p>Hello {{candidateName}},</p><p>Please review and submit your Final Candidate Declaration (DP09) in Heal Bharat WorkDesk.</p>',
   },
   FINAL_ONBOARDING_APPROVAL: {
     name: 'Final Onboarding Approval',
-    subject: 'Congratulations! Your Onboarding Is Complete — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>Your onboarding has been approved by HR. Access your completion acknowledgement at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Welcome to Heal Bharat Services LLP | Onboarding Approved',
+    body: '<p>Hello {{candidateName}},</p><p>Congratulations! Your onboarding has received Final HR Approval. You can now view and download your completion acknowledgement in Heal Bharat WorkDesk.</p>',
   },
   JOINING_CONFIRMATION: {
     name: 'Joining Confirmation',
     subject: 'Joining Confirmation — {{designation}} ({{joiningDate}})',
-    body: '<p>Hello {{candidateName}},</p><p>Your joining date is confirmed for <strong>{{joiningDate}}</strong> in {{department}}.</p>',
+    body: '<p>Hello {{candidateName}},</p><p>Your joining is confirmed for <strong>{{joiningDate}}</strong> in <strong>{{department}}</strong>. Welcome to Heal Bharat Services LLP!</p>',
   },
   WITHDRAWAL_REQUEST_ACK: {
     name: 'Withdrawal Request Acknowledgement',
-    subject: 'Withdrawal Request Received — {{companyName}}',
+    subject: 'Withdrawal Request Received | Heal Bharat WorkDesk',
     body: '<p>Hello {{candidateName}},</p><p>Your formal withdrawal request has been recorded and is under HR review.</p>',
   },
   EXIT_CLEARANCE_UPDATE: {
     name: 'Exit Clearance Update',
-    subject: 'Exit & Clearance Status Updated — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>There is an update on your exit and clearance record at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Exit & Clearance Status Updated | Heal Bharat WorkDesk',
+    body: '<p>Hello {{candidateName}},</p><p>There is an update on your exit and clearance record in Heal Bharat WorkDesk.</p>',
   },
   SUPPORT_TICKET_RESPONSE: {
     name: 'Support Ticket Response',
-    subject: 'Update on Support Ticket — {{companyName}}',
-    body: '<p>Hello {{candidateName}},</p><p>An administrator has replied to your support ticket. View it at <a href="{{portalUrl}}">{{portalUrl}}</a>.</p>',
+    subject: 'Support Ticket Update | Heal Bharat WorkDesk',
+    body: '<p>Hello {{candidateName}},</p><p>An HR administrator has replied to your support ticket. Please sign in to view the response.</p>',
   },
 };
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function getPortalBaseUrl(): string {
+  const configured = (env.appBaseUrl || '').replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  return 'https://heal-bharat-workdesk.web.app';
+}
+
+/**
+ * Validates and normalizes destination URLs so transactional email CTA links
+ * only ever point to our verified portal origin (prevents open redirects).
+ */
+export function resolveSafePortalUrl(target?: string | null): string {
+  const base = getPortalBaseUrl();
+  if (!target || !target.trim()) {
+    return `${base}/student/dashboard`;
+  }
+  const raw = target.trim();
+  if (raw.startsWith('/') && !raw.startsWith('//')) {
+    return `${base}${raw}`;
+  }
+  try {
+    const baseParsed = new URL(base);
+    const targetParsed = new URL(raw);
+    const allowedOrigins = new Set([baseParsed.origin, 'https://heal-bharat-workdesk.web.app']);
+    if (allowedOrigins.has(targetParsed.origin)) {
+      return `${baseParsed.origin}${targetParsed.pathname}${targetParsed.search}`;
+    }
+  } catch {
+    // Fall back to safe dashboard URL
+  }
+  return `${base}/student/dashboard`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function wrapBrandedEmailHtml(params: {
+  subject: string;
+  bodyHtml: string;
+  actionUrl: string;
+  actionLabel: string;
+  candidateName?: string | null;
+  candidateId?: string | null;
+  metaRows?: Array<{ label: string; value: string }>;
+}): string {
+  const safeUrl = escapeHtml(resolveSafePortalUrl(params.actionUrl));
+  const safeLabel = escapeHtml(params.actionLabel || 'Open Heal Bharat WorkDesk');
+  const safeSubject = escapeHtml(params.subject);
+
+  const infoRows: Array<{ label: string; value: string }> = [];
+  if (params.candidateName) infoRows.push({ label: 'Candidate Name', value: params.candidateName });
+  if (params.candidateId) infoRows.push({ label: 'Candidate ID', value: params.candidateId });
+  if (params.metaRows) {
+    for (const r of params.metaRows) {
+      if (r.value) infoRows.push(r);
+    }
+  }
+
+  const infoTable =
+    infoRows.length > 0
+      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;border:1px solid #E2E8F0;border-radius:6px;background-color:#F8FAFC;">
+          ${infoRows
+            .map(
+              (r) =>
+                `<tr>
+                  <td style="padding:8px 14px;font-size:12px;font-weight:600;color:#475569;border-bottom:1px solid #E2E8F0;width:38%;">${escapeHtml(r.label)}</td>
+                  <td style="padding:8px 14px;font-size:12px;color:#0F172A;border-bottom:1px solid #E2E8F0;">${escapeHtml(r.value)}</td>
+                </tr>`
+            )
+            .join('')}
+        </table>`
+      : '';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeSubject}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#F1F5F9;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#10243B;padding:20px 26px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td>
+                    <span style="display:inline-block;background-color:#2563EB;color:#FFFFFF;font-weight:700;font-size:13px;padding:6px 10px;border-radius:5px;letter-spacing:0.5px;">HB</span>
+                    <span style="margin-left:10px;color:#FFFFFF;font-size:16px;font-weight:700;vertical-align:middle;">Heal Bharat Services LLP</span>
+                  </td>
+                  <td align="right" style="color:#CBD5E1;font-size:11px;font-weight:600;">WorkDesk Portal</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px;font-size:14px;line-height:1.6;color:#1E293B;">
+              ${params.bodyHtml}
+              ${infoTable}
+              <div style="margin:24px 0 12px 0;">
+                <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#2563EB;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:600;padding:12px 22px;border-radius:6px;">
+                  ${safeLabel}
+                </a>
+              </div>
+              <p style="margin:12px 0 0 0;font-size:11px;color:#64748B;">
+                If you are not signed in, you will be asked to authenticate with your student account before viewing your secure record.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#F8FAFC;border-top:1px solid #E2E8F0;padding:16px 26px;font-size:11px;color:#64748B;line-height:1.5;">
+              <strong>Heal Bharat Services LLP</strong> · Official Onboarding Portal<br />
+              Website: <a href="${escapeHtml(getPortalBaseUrl())}" style="color:#2563EB;text-decoration:none;">${escapeHtml(getPortalBaseUrl())}</a> ·
+              Support: <a href="mailto:support.healbharat@gmail.com" style="color:#2563EB;text-decoration:none;">support.healbharat@gmail.com</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+function createTransporter() {
+  return nodemailer.createTransport({
+    host: env.smtpHost,
+    port: env.smtpPort,
+    secure: env.smtpSecure,
+    auth: {
+      user: env.smtpUser,
+      pass: env.smtpPass,
+    },
+  });
+}
 
 export async function ensureDefaultEmailTemplates(actorUid = 'SYSTEM'): Promise<EmailTemplateRecord[]> {
   const snap = await adminDb.collection('emailTemplates').get();
@@ -174,13 +330,57 @@ export async function ensureDefaultEmailTemplates(actorUid = 'SYSTEM'): Promise<
 }
 
 export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult> {
+  const recipient = (payload.to || '').trim();
+  if (!EMAIL_REGEX.test(recipient)) {
+    return {
+      configured: isEmailProviderConfigured(),
+      sent: false,
+      message: 'Invalid recipient email address; notification skipped.',
+    };
+  }
+
+  // Idempotency guard to prevent duplicate emails for the same transaction/event
+  if (payload.idempotencyKey) {
+    const existingSnap = await adminDb
+      .collection('emailLogs')
+      .where('idempotencyKey', '==', payload.idempotencyKey)
+      .limit(1)
+      .get();
+    if (!existingSnap.empty) {
+      const existing = existingSnap.docs[0]!.data() as EmailDeliveryLogRecord;
+      if (['PROVIDER_ACCEPTED', 'DELIVERED', 'QUEUED', 'PROCESSING'].includes(existing.status)) {
+        return {
+          configured: isEmailProviderConfigured(),
+          sent: existing.status === 'PROVIDER_ACCEPTED' || existing.status === 'DELIVERED',
+          deduplicated: true,
+          logId: existing.id,
+          providerReference: existing.providerReference,
+          message: 'Duplicate email prevented by idempotency key.',
+        };
+      }
+    }
+  }
+
   const logId = crypto.randomUUID();
   const now = new Date().toISOString();
   const provider = (env.emailProvider || 'NONE') as EmailProviderType;
+  const safeActionUrl = resolveSafePortalUrl(payload.actionUrl);
+  const fullHtml = payload.skipBrandWrapper
+    ? payload.html
+    : wrapBrandedEmailHtml({
+        subject: payload.subject,
+        bodyHtml: payload.html,
+        actionUrl: safeActionUrl,
+        actionLabel: payload.actionLabel || 'Open Heal Bharat WorkDesk',
+        candidateName: payload.candidateName,
+        candidateId: payload.candidateId,
+        metaRows: payload.metaRows,
+      });
+  const fullText = `${payload.text}\n\nOpen: ${safeActionUrl}\nSupport: support.healbharat@gmail.com`;
 
   const logRecord: EmailDeliveryLogRecord = {
     id: logId,
-    recipientEmail: payload.to,
+    recipientEmail: recipient,
     templateId: payload.templateId || 'CUSTOM',
     eventKey: payload.eventKey || 'CUSTOM',
     subject: payload.subject,
@@ -190,45 +390,49 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
     retryCount: 0,
     failureReason: null,
     candidateUid: payload.candidateUid ?? null,
+    candidateId: payload.candidateId ?? null,
+    candidateName: payload.candidateName ?? null,
+    idempotencyKey: payload.idempotencyKey ?? null,
+    htmlBody: fullHtml,
+    textBody: fullText,
+    actionUrl: safeActionUrl,
+    nextRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+    lastAttemptAt: null,
     createdAt: now,
     updatedAt: now,
   };
 
   if (!isEmailProviderConfigured()) {
     logRecord.status = 'QUEUED';
-    logRecord.failureReason = 'Email provider is not configured in environment variables; queued for delivery.';
+    logRecord.failureReason =
+      'SMTP credentials are not configured; email queued in outbox without blocking.';
     await adminDb.collection('emailLogs').doc(logId).set(logRecord);
     return {
       configured: false,
       sent: false,
       logId,
       message:
-        'Email delivery provider is not configured. Email queued cleanly without blocking onboarding.',
+        'Email provider is not configured. Email queued safely in outbox without blocking.',
     };
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host: env.smtpHost,
-      port: env.smtpPort,
-      secure: env.smtpSecure,
-      auth: {
-        user: env.smtpUser,
-        pass: env.smtpPass,
-      },
-    });
-
+    const transporter = createTransporter();
     const info = await transporter.sendMail({
       from: `"${env.emailFromName}" <${env.emailFrom}>`,
-      to: payload.to,
+      replyTo: 'support.healbharat@gmail.com',
+      to: recipient,
       subject: payload.subject,
-      html: payload.html,
-      text: payload.text,
+      html: fullHtml,
+      text: fullText,
     });
 
+    const finishedAt = new Date().toISOString();
     logRecord.status = 'PROVIDER_ACCEPTED';
     logRecord.providerReference = info.messageId || null;
-    logRecord.updatedAt = new Date().toISOString();
+    logRecord.lastAttemptAt = finishedAt;
+    logRecord.nextRetryAt = null;
+    logRecord.updatedAt = finishedAt;
     await adminDb.collection('emailLogs').doc(logId).set(logRecord);
 
     return {
@@ -236,12 +440,15 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
       sent: true,
       logId,
       providerReference: logRecord.providerReference,
-      message: 'Email accepted by configured SMTP provider.',
+      message: 'Email accepted by configured SMTP provider (pending final inbox delivery).',
     };
   } catch (err) {
+    const failedAt = new Date().toISOString();
     logRecord.status = 'FAILED';
     logRecord.failureReason = err instanceof Error ? err.message : 'SMTP transport error';
-    logRecord.updatedAt = new Date().toISOString();
+    logRecord.lastAttemptAt = failedAt;
+    logRecord.nextRetryAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    logRecord.updatedAt = failedAt;
     await adminDb.collection('emailLogs').doc(logId).set(logRecord);
 
     return {
@@ -253,11 +460,127 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
   }
 }
 
+export async function retryEmailLogById(logId: string): Promise<EmailSendResult> {
+  const ref = adminDb.collection('emailLogs').doc(logId);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    return { configured: isEmailProviderConfigured(), sent: false, message: 'Email log not found.' };
+  }
+  const log = snap.data() as EmailDeliveryLogRecord;
+  if (log.status === 'PROVIDER_ACCEPTED' || log.status === 'DELIVERED') {
+    return {
+      configured: isEmailProviderConfigured(),
+      sent: true,
+      logId,
+      providerReference: log.providerReference,
+      message: 'Email was already accepted by provider.',
+    };
+  }
+
+  if (!isEmailProviderConfigured()) {
+    return {
+      configured: false,
+      sent: false,
+      logId,
+      message: 'SMTP credentials are not configured yet; email remains queued.',
+    };
+  }
+
+  const now = new Date().toISOString();
+  const nextRetryCount = (log.retryCount || 0) + 1;
+
+  try {
+    const transporter = createTransporter();
+    const info = await transporter.sendMail({
+      from: `"${env.emailFromName}" <${env.emailFrom}>`,
+      replyTo: 'support.healbharat@gmail.com',
+      to: log.recipientEmail,
+      subject: log.subject,
+      html: log.htmlBody || `<p>${escapeHtml(log.subject)}</p>`,
+      text: log.textBody || log.subject,
+    });
+
+    await ref.update({
+      status: 'PROVIDER_ACCEPTED',
+      provider: env.emailProvider as EmailProviderType,
+      providerReference: info.messageId || null,
+      failureReason: null,
+      retryCount: nextRetryCount,
+      lastAttemptAt: now,
+      nextRetryAt: null,
+      updatedAt: now,
+    });
+
+    return {
+      configured: true,
+      sent: true,
+      logId,
+      providerReference: info.messageId || null,
+      message: 'Retry accepted by configured SMTP provider.',
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'SMTP retry failed';
+    const backoffMinutes = Math.min(60, 5 * Math.pow(2, nextRetryCount));
+    await ref.update({
+      status: 'FAILED',
+      failureReason: reason,
+      retryCount: nextRetryCount,
+      lastAttemptAt: now,
+      nextRetryAt: new Date(Date.now() + backoffMinutes * 60 * 1000).toISOString(),
+      updatedAt: now,
+    });
+    return {
+      configured: true,
+      sent: false,
+      logId,
+      message: reason,
+    };
+  }
+}
+
+export async function processPendingEmailOutbox(maxItems = 20): Promise<{
+  processed: number;
+  accepted: number;
+  failed: number;
+}> {
+  if (!isEmailProviderConfigured()) {
+    return { processed: 0, accepted: 0, failed: 0 };
+  }
+
+  const snap = await adminDb.collection('emailLogs').orderBy('createdAt', 'desc').limit(100).get();
+  const nowIso = new Date().toISOString();
+  const candidates = snap.docs
+    .map((d) => d.data() as EmailDeliveryLogRecord)
+    .filter(
+      (l) =>
+        (l.status === 'QUEUED' || l.status === 'FAILED') &&
+        (l.retryCount || 0) < 5 &&
+        (!l.nextRetryAt || l.nextRetryAt <= nowIso)
+    )
+    .slice(0, maxItems);
+
+  let accepted = 0;
+  let failed = 0;
+  for (const item of candidates) {
+    const res = await retryEmailLogById(item.id);
+    if (res.sent) accepted += 1;
+    else failed += 1;
+  }
+
+  return { processed: candidates.length, accepted, failed };
+}
+
 export async function sendTemplatedEmail(params: {
   eventKey: EmailTemplateEvent;
   to: string;
   variables: Record<string, string>;
   candidateUid?: string | null;
+  candidateId?: string | null;
+  candidateName?: string | null;
+  actionUrl?: string | null;
+  actionLabel?: string | null;
+  idempotencyKey?: string | null;
+  metaRows?: Array<{ label: string; value: string }>;
 }): Promise<EmailSendResult> {
   await ensureDefaultEmailTemplates();
   const snap = await adminDb.collection('emailTemplates').doc(params.eventKey).get();
@@ -269,9 +592,10 @@ export async function sendTemplatedEmail(params: {
     return { configured: isEmailProviderConfigured(), sent: false, message: 'Template is inactive' };
   }
 
+  const portalUrl = resolveSafePortalUrl(params.actionUrl);
   const safeVars = {
     companyName: 'Heal Bharat Services LLP',
-    portalUrl: env.appBaseUrl,
+    portalUrl,
     ...params.variables,
   };
 
@@ -287,5 +611,11 @@ export async function sendTemplatedEmail(params: {
     templateId: tpl.id,
     eventKey: tpl.eventKey,
     candidateUid: params.candidateUid ?? null,
+    candidateId: params.candidateId ?? params.variables.candidateId ?? null,
+    candidateName: params.candidateName ?? params.variables.candidateName ?? null,
+    actionUrl: portalUrl,
+    actionLabel: params.actionLabel ?? null,
+    idempotencyKey: params.idempotencyKey ?? null,
+    metaRows: params.metaRows,
   });
 }

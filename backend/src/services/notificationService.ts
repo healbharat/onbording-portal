@@ -54,6 +54,10 @@ export async function sendCandidateEventEmailSafe(params: {
   candidateUid: string;
   eventKey: EmailTemplateEvent;
   variables?: Record<string, string>;
+  actionUrl?: string | null;
+  actionLabel?: string | null;
+  idempotencyKey?: string | null;
+  metaRows?: Array<{ label: string; value: string }>;
 }): Promise<void> {
   try {
     const [userDoc, candDoc] = await Promise.all([
@@ -65,13 +69,25 @@ export async function sendCandidateEventEmailSafe(params: {
     const email = (userData.email || candData.email || '') as string;
     if (!email) return;
 
+    const candidateName = (candData.fullName ||
+      (candData.personalInformation as { fullLegalName?: string } | undefined)?.fullLegalName ||
+      userData.displayName ||
+      'Candidate') as string;
+    const candidateId = (candData.candidateId || '') as string;
+
     await sendTemplatedEmail({
       eventKey: params.eventKey,
       to: email,
       candidateUid: params.candidateUid,
+      candidateId,
+      candidateName,
+      actionUrl: params.actionUrl,
+      actionLabel: params.actionLabel,
+      idempotencyKey: params.idempotencyKey,
+      metaRows: params.metaRows,
       variables: {
-        candidateName: (candData.fullName || userData.displayName || 'Candidate') as string,
-        candidateId: (candData.candidateId || '') as string,
+        candidateName,
+        candidateId,
         ...params.variables,
       },
     });

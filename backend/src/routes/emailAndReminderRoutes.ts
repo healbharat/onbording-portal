@@ -8,13 +8,15 @@ import {
   type EmailTemplateRecord,
 } from '@workdesk/shared';
 import type { z } from 'zod';
-import { env } from '../config/env.js';
+import { env, getSafeEmailConfigStatus } from '../config/env.js';
 import { adminDb } from '../config/firebase.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import {
   ensureDefaultEmailTemplates,
+  processPendingEmailOutbox,
+  retryEmailLogById,
   sendTemplatedEmail,
 } from '../services/emailService.js';
 import {
@@ -113,17 +115,93 @@ emailAndReminderRouter.post(
 );
 
 emailAndReminderRouter.get(
+  '/admin/email-status',
+  authenticate,
+  requireRole('ADMIN'),
+  (_req, res) => {
+    sendSuccess(res, getSafeEmailConfigStatus());
+  }
+);
+
+emailAndReminderRouter.get(
   '/admin/email-logs',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const search = String(req.query.search || '').trim().toLowerCase();
+      const status = String(req.query.status || '').trim().toUpperCase();
+      const eventKey = String(req.query.eventKey || '').trim().toUpperCase();
+      const page = Math.max(1, Number(req.query.page || 1));
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit || 20)));
+
+      const snap = await adminDb
+        .collection('emailLogs')
+        .orderBy('createdAt', 'desc')
+        .limit(250)
+        .get();
+
+      let logs = snap.docs.map((d) => d.data() as EmailDeliveryLogRecord);
+
+      if (status) {
+        logs = logs.filter((l) => l.status === status);
+      }
+      if (eventKey) {
+        logs = logs.filter((l) => l.eventKey === eventKey);
+      }
+      if (search) {
+        logs = logs.filter(
+          (l) =>
+            l.recipientEmail.toLowerCase().includes(search) ||
+            (l.candidateId || '').toLowerCase().includes(search) ||
+            (l.candidateName || '').toLowerCase().includes(search) ||
+            l.subject.toLowerCase().includes(search) ||
+            l.eventKey.toLowerCase().includes(search)
+        );
+      }
+
+      const total = logs.length;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const items = logs.slice((page - 1) * limit, page * limit);
+
+      sendSuccess(res, { items, total, page, limit, totalPages });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailAndReminderRouter.post(
+  '/admin/email-logs/:id/retry',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const result = await retryEmailLogById(id);
+      await recordAuditLog({
+        eventType: 'EMAIL_SENT',
+        actorUid: req.auth!.uid,
+        actorRole: 'ADMIN',
+        action: `Manual retry for email log ${id}: ${result.sent ? 'PROVIDER_ACCEPTED' : 'FAILED'}`,
+        requestId: req.requestId,
+        metadata: { logId: id, sent: result.sent },
+      });
+      sendSuccess(res, result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailAndReminderRouter.post(
+  '/admin/email-outbox/process',
   authenticate,
   requireRole('ADMIN'),
   async (_req, res, next) => {
     try {
-      const snap = await adminDb
-        .collection('emailLogs')
-        .orderBy('createdAt', 'desc')
-        .limit(100)
-        .get();
-      sendSuccess(res, snap.docs.map((d) => d.data() as EmailDeliveryLogRecord));
+      const result = await processPendingEmailOutbox(20);
+      sendSuccess(res, result);
     } catch (err) {
       next(err);
     }

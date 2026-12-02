@@ -68,6 +68,14 @@ export interface EmailDeliveryLogRecord {
   retryCount: number;
   failureReason: string | null;
   candidateUid: string | null;
+  candidateId?: string | null;
+  candidateName?: string | null;
+  idempotencyKey?: string | null;
+  htmlBody?: string;
+  textBody?: string;
+  actionUrl?: string | null;
+  nextRetryAt?: string | null;
+  lastAttemptAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

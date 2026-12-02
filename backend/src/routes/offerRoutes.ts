@@ -242,6 +242,14 @@ offerRouter.post(
         sendCandidateEventEmailSafe({
           candidateUid: offer.candidateUid,
           eventKey: 'OFFER_LETTER_ISSUED',
+          actionUrl: '/student/offer-letter',
+          actionLabel: 'View & Accept Offer Letter',
+          idempotencyKey: `offer_issue:${offer.id}:v${offer.currentVersion}`,
+          metaRows: [
+            { label: 'Designation', value: offer.designation },
+            { label: 'Joining Date', value: offer.internshipStartDate },
+            { label: 'Offer Reference', value: offer.offerReferenceNumber },
+          ],
           variables: {
             designation: offer.designation,
           },
@@ -303,13 +311,30 @@ offerRouter.post(
 
       await ref.set(revised);
 
-      await createNotification({
-        recipientUid: existing.candidateUid,
-        type: 'GENERAL',
-        title: 'Revised Offer Letter Issued',
-        message: `A revised offer letter (${revised.offerReferenceNumber} v${nextVersion}) has been issued. Fresh acceptance is required.`,
-        actionUrl: '/student/offer-letter',
-      });
+      await Promise.all([
+        createNotification({
+          recipientUid: existing.candidateUid,
+          type: 'GENERAL',
+          title: 'Revised Offer Letter Issued',
+          message: `A revised offer letter (${revised.offerReferenceNumber} v${nextVersion}) has been issued. Fresh acceptance is required.`,
+          actionUrl: '/student/offer-letter',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: existing.candidateUid,
+          eventKey: 'OFFER_LETTER_ISSUED',
+          actionUrl: '/student/offer-letter',
+          actionLabel: 'View & Accept Revised Offer',
+          idempotencyKey: `offer_revise:${revised.id}:v${nextVersion}`,
+          metaRows: [
+            { label: 'Designation', value: revised.designation },
+            { label: 'Joining Date', value: revised.internshipStartDate },
+            { label: 'Revised Version', value: `${revised.offerReferenceNumber} (v${nextVersion})` },
+          ],
+          variables: {
+            designation: revised.designation,
+          },
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'OFFER_REVISED',

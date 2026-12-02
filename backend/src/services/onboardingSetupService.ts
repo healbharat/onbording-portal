@@ -592,6 +592,17 @@ async function assignApprovedAgreementToCandidateIfMissing(params: {
   };
 
   await adminDb.collection('candidateAgreements').doc(agrId).set(record);
+  await sendCandidateEventEmailSafe({
+    candidateUid: candidate.uid,
+    eventKey: agreementType === 'NDA' ? 'NDA_SIGNING_REMINDER' : 'AGREEMENT_SIGNING_REMINDER',
+    actionUrl: '/student/agreements',
+    actionLabel: 'Review & Sign Agreement',
+    idempotencyKey: `agr_assigned:${record.id}`,
+    metaRows: [
+      { label: 'Agreement', value: tpl.title },
+      { label: 'Reference', value: agrRefNum },
+    ],
+  });
   return record;
 }
 

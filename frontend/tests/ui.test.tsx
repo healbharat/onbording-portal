@@ -260,4 +260,20 @@ describe('Heal Bharat WorkDesk UI', () => {
     expect(screen.getByRole('button', { name: /Upload Required Documents/i })).toBeInTheDocument();
     expect(screen.getByText(/Onboarding Progress 30%/i)).toBeInTheDocument();
   });
+
+  it('redirects unauthenticated student from /student/offer-letter to /student/login and preserves intended destination', async () => {
+    renderWithProviders(
+      <Routes>
+        <Route element={<ProtectedRoute allowedRole="STUDENT" requireSetupComplete />}>
+          <Route path="/student/offer-letter" element={<div>Offer Letter Page</div>} />
+        </Route>
+        <Route path="/student/login" element={<LoginPage mode="STUDENT" />} />
+      </Routes>,
+      ['/student/offer-letter']
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Welcome to Heal Bharat WorkDesk')).toBeInTheDocument();
+    });
+  });
 });
