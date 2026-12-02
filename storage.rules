@@ -1,0 +1,91 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'ADMIN';
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isValidProfilePhoto() {
+      return request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isValidCandidateDocument() {
+      return request.resource.size <= 5 * 1024 * 1024
+        && (request.resource.contentType == 'application/pdf'
+            || request.resource.contentType.matches('image/(jpeg|png)'));
+    }
+
+    // Phase 1 Profile photographs
+    match /profile-photos/{uid}/{fileName} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update: if (isOwner(uid) || isAdmin()) && isValidProfilePhoto();
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+
+    // Phase 2 Private Candidate Documents
+    match /candidates/{uid}/documents/{requirementId}/{versionId}/{fileId} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if (isOwner(uid) || isAdmin()) && isValidCandidateDocument();
+      allow update, delete: if false; // Immutable versions
+    }
+
+    // Phase 2 Private Offer Letters (Admin or Backend SDK writes only)
+    match /candidates/{uid}/offers/{offerId}/{versionId}/{fileName} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // Phase 2 Private Signed Agreements & Onboarding Completion PDFs (Backend SDK writes only)
+    match /candidates/{uid}/agreements/{agreementId}/{versionId}/{fileName} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    match /candidates/{uid}/onboarding/{assignmentId}/{fileName} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    // Phase 3 Private Exit Acknowledgements, Support Attachments, and Admin Exports
+    match /candidates/{uid}/exit/{exitId}/{fileName} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    match /tickets/{uid}/{ticketId}/{fileName} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false; // Uploaded via Backend Admin SDK with magic-byte & malware scan
+    }
+
+    match /exports/{jobId}/{fileName} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Company Policies & Templates (Authenticated read, Admin write)
+    match /company/policies/{policyId}/{versionId}/{fileName} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /company/templates/{templateId}/{versionId}/{fileName} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // Default deny all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

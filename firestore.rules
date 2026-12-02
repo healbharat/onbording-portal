@@ -1,0 +1,205 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'ADMIN';
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isCandidateRecordOwner() {
+      return isAuthenticated() && resource.data.candidateUid == request.auth.uid;
+    }
+
+    // Users & Candidates: read-only for self or admin; all mutations via Backend Admin SDK
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    match /candidates/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    // Organizational metadata: authenticated read, backend-only write
+    match /departments/{deptId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    match /batches/{batchId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    match /companySettings/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.recipientUid == request.auth.uid);
+      allow write: if false;
+    }
+
+    // Phase 2 Templates & Published Definitions
+    match /workflows/{id} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+    match /workflowVersions/{id} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+    match /documentRequirements/{id} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+    match /policies/{id} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+    match /policyVersions/{id} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+    match /agreementTemplates/{id} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Phase 2 Candidate-Scoped Onboarding & Evidence Records
+    match /workflowAssignments/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /candidateTasks/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /offerLetters/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /offerAcceptances/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /documents/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /documentVersions/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /documentVerifications/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /candidateAgreements/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /signatures/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /policyAcceptances/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /termsAcceptances/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /declarations/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /onboardingApprovals/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /generatedRecords/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+    match /exitRequests/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+
+    // Phase 3 Support Tickets & Privacy Requests (owner or admin read, backend-only write)
+    match /supportTickets/{id} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.requesterUid == request.auth.uid);
+      allow write: if false;
+    }
+    match /ticketMessages/{id} {
+      // Internal admin notes are never exposed directly via client rules
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /privacyRequests/{id} {
+      allow read: if isAdmin() || isCandidateRecordOwner();
+      allow write: if false;
+    }
+
+    // Admin-only / Server-only operational collections
+    match /exportJobs/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /documentVerificationTokens/{id} {
+      allow read, write: if false;
+    }
+    match /emailTemplates/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /emailLogs/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /reminderRules/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /reminderJobs/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /rolesPermissions/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /auditLogs/{logId} {
+      allow read, write: if false;
+    }
+    match /accountInvitations/{inviteId} {
+      allow read, write: if false;
+    }
+    match /candidateCounters/{counterId} {
+      allow read, write: if false;
+    }
+    match /ticketCounters/{counterId} {
+      allow read, write: if false;
+    }
+    match /systemSettings/{docId} {
+      allow read, write: if false;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

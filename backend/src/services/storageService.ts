@@ -1,0 +1,282 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { env, isStorageConfigured } from '../config/env.js';
+import { AppError } from '../utils/errors.js';
+
+export class StorageNotConfiguredError extends AppError {
+  constructor(
+    message = 'File uploads and persistent storage are disabled on the current free-tier deployment. Configure STORAGE_PROVIDER=supabase with Supabase Free Storage credentials to enable file uploads.'
+  ) {
+    super(503, 'STORAGE_NOT_CONFIGURED', message);
+    Object.setPrototypeOf(this, StorageNotConfiguredError.prototype);
+  }
+}
+
+export interface StorageProvider {
+  readonly name: string;
+  save(storagePath: string, buffer: Buffer, contentType: string): Promise<void>;
+  read(storagePath: string): Promise<{ buffer: Buffer; contentType: string }>;
+  delete(storagePath: string): Promise<void>;
+}
+
+// In-memory fallback store used ONLY when running in unit/mocked test environments
+const testFallbackStorage = new Map<string, { buffer: Buffer; contentType: string }>();
+
+class TestMemoryStorageProvider implements StorageProvider {
+  readonly name = 'test-memory';
+
+  async save(storagePath: string, buffer: Buffer, contentType: string): Promise<void> {
+    testFallbackStorage.set(storagePath, { buffer, contentType });
+  }
+
+  async read(storagePath: string): Promise<{ buffer: Buffer; contentType: string }> {
+    const entry = testFallbackStorage.get(storagePath);
+    if (!entry) {
+      throw new Error('File not found in storage');
+    }
+    return entry;
+  }
+
+  async delete(storagePath: string): Promise<void> {
+    testFallbackStorage.delete(storagePath);
+  }
+}
+
+class SupabaseStorageProvider implements StorageProvider {
+  readonly name = 'supabase';
+
+  private objectUrl(storagePath: string): string {
+    const encodedPath = storagePath
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `${env.supabaseUrl}/storage/v1/object/${encodeURIComponent(env.supabaseStorageBucket)}/${encodedPath}`;
+  }
+
+  private authHeaders(): Record<string, string> {
+    return {
+      Authorization: `Bearer ${env.supabaseServiceRoleKey}`,
+      apikey: env.supabaseServiceRoleKey,
+    };
+  }
+
+  async save(storagePath: string, buffer: Buffer, contentType: string): Promise<void> {
+    const resp = await fetch(this.objectUrl(storagePath), {
+      method: 'POST',
+      headers: {
+        ...this.authHeaders(),
+        'Content-Type': contentType,
+        'x-upsert': 'true',
+      },
+      body: new Uint8Array(buffer),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => '');
+      throw new AppError(
+        502,
+        'STORAGE_UPLOAD_FAILED',
+        `Supabase Storage upload failed (HTTP ${resp.status}): ${detail || resp.statusText}`
+      );
+    }
+  }
+
+  async read(storagePath: string): Promise<{ buffer: Buffer; contentType: string }> {
+    const resp = await fetch(this.objectUrl(storagePath), {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+    if (resp.status === 404 || resp.status === 400) {
+      throw new Error('File not found in storage');
+    }
+    if (!resp.ok) {
+      throw new AppError(
+        502,
+        'STORAGE_READ_FAILED',
+        `Supabase Storage download failed (HTTP ${resp.status})`
+      );
+    }
+    const arrayBuffer = await resp.arrayBuffer();
+    return {
+      buffer: Buffer.from(arrayBuffer),
+      contentType: resp.headers.get('content-type') || 'application/octet-stream',
+    };
+  }
+
+  async delete(storagePath: string): Promise<void> {
+    const resp = await fetch(this.objectUrl(storagePath), {
+      method: 'DELETE',
+      headers: this.authHeaders(),
+    });
+    if (!resp.ok && resp.status !== 404) {
+      throw new AppError(
+        502,
+        'STORAGE_DELETE_FAILED',
+        `Supabase Storage delete failed (HTTP ${resp.status})`
+      );
+    }
+  }
+}
+
+class UnconfiguredStorageProvider implements StorageProvider {
+  readonly name = 'none';
+
+  async save(): Promise<void> {
+    throw new StorageNotConfiguredError();
+  }
+
+  async read(): Promise<{ buffer: Buffer; contentType: string }> {
+    throw new StorageNotConfiguredError();
+  }
+
+  async delete(): Promise<void> {
+    // No-op when no external storage provider is configured
+  }
+}
+
+export function getStorageProvider(): StorageProvider {
+  if (process.env.NODE_ENV === 'test') {
+    return new TestMemoryStorageProvider();
+  }
+  if (isStorageConfigured() && env.storageProvider === 'supabase') {
+    return new SupabaseStorageProvider();
+  }
+  return new UnconfiguredStorageProvider();
+}
+
+export function getStorageStatus() {
+  const configured = isStorageConfigured();
+  return {
+    configured,
+    provider: process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider,
+    uploadsEnabled: configured,
+    message: configured
+      ? `External object storage is active (${process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider}).`
+      : 'File uploads and persistent PDF storage are disabled because no external storage provider is configured (Firebase Spark Free Plan mode). Generated PDFs can still be downloaded directly.',
+  };
+}
+
+export function assertStorageConfigured(): void {
+  if (!isStorageConfigured()) {
+    throw new StorageNotConfiguredError();
+  }
+}
+
+export function sanitizeFileName(original: string): string {
+  const base = path.basename(original).replace(/[^a-zA-Z0-9._-]/g, '_');
+  return base.slice(0, 120) || 'document';
+}
+
+export function detectMimeTypeFromMagicBytes(buffer: Buffer): string | null {
+  if (buffer.length < 4) return null;
+
+  // PDF: %PDF-
+  if (
+    buffer[0] === 0x25 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x44 &&
+    buffer[3] === 0x46
+  ) {
+    return 'application/pdf';
+  }
+
+  // PNG: 89 50 4E 47
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+
+  return null;
+}
+
+/**
+ * Production-grade malware scan integration (fail-closed in production).
+ * Checks EICAR & executable headers locally, then forwards to configured private ClamAV/scanner service.
+ */
+export async function scanFileBuffer(
+  buffer: Buffer
+): Promise<{ clean: boolean; scanner: string; reason?: string }> {
+  const eicar = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+  if (buffer.toString('utf8', 0, Math.min(buffer.length, 256)).includes(eicar)) {
+    return { clean: false, scanner: 'builtin-signature', reason: 'Malware test signature detected (EICAR)' };
+  }
+
+  // Reject Windows PE (MZ) or ELF executables
+  if ((buffer[0] === 0x4d && buffer[1] === 0x5a) || (buffer[0] === 0x7f && buffer[1] === 0x45)) {
+    return { clean: false, scanner: 'builtin-signature', reason: 'Executable binary content is not permitted' };
+  }
+
+  // If external private scanner (e.g. ClamAV HTTP bridge) is configured, scan via POST
+  if (env.malwareScannerUrl) {
+    try {
+      const resp = await fetch(env.malwareScannerUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: new Uint8Array(buffer),
+      });
+      if (!resp.ok) {
+        return {
+          clean: false,
+          scanner: 'external-scanner',
+          reason: `Scanner returned HTTP ${resp.status} (fail-closed)`,
+        };
+      }
+      const json = (await resp.json()) as { clean?: boolean; reason?: string };
+      if (!json.clean) {
+        return {
+          clean: false,
+          scanner: 'external-scanner',
+          reason: json.reason || 'File flagged by malware scanner',
+        };
+      }
+      return { clean: true, scanner: 'external-scanner' };
+    } catch (err) {
+      // Fail closed: scanner errors must NEVER be treated as clean scans
+      return {
+        clean: false,
+        scanner: 'external-scanner',
+        reason: `Malware scanner unreachable: ${err instanceof Error ? err.message : 'Network error'}`,
+      };
+    }
+  }
+
+  // Fail closed in production if no external scanner is configured
+  if (env.isProduction && !env.allowBuiltinScannerOnly) {
+    return {
+      clean: false,
+      scanner: 'unconfigured',
+      reason: 'Production malware scanner is not configured (fail-closed).',
+    };
+  }
+
+  return { clean: true, scanner: 'builtin-dev-signature' };
+}
+
+export async function savePrivateFile(
+  storagePath: string,
+  buffer: Buffer,
+  contentType: string
+): Promise<{ storagePath: string; sha256: string }> {
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  await getStorageProvider().save(storagePath, buffer, contentType);
+  return { storagePath, sha256 };
+}
+
+export async function readPrivateFile(
+  storagePath: string
+): Promise<{ buffer: Buffer; contentType: string }> {
+  return getStorageProvider().read(storagePath);
+}
+
+export async function deletePrivateFile(storagePath: string): Promise<void> {
+  await getStorageProvider().delete(storagePath);
+}
