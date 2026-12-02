@@ -139,7 +139,7 @@ adminCandidateRouter.post(
         activationUrl = loginContinueUrl;
       }
 
-      const emailResult = await sendWelcomeOnboardingEmail({
+      const emailPromise = sendWelcomeOnboardingEmail({
         candidateUid: authUser.uid,
         candidateId,
         candidateEmail: email,
@@ -147,6 +147,28 @@ adminCandidateRouter.post(
         activationUrl,
         idempotencyKey: `welcome_invite:${authUser.uid}`,
       });
+
+      const emailResult =
+        env.nodeEnv === 'test'
+          ? await emailPromise
+          : await Promise.race([
+              emailPromise,
+              new Promise<{
+                configured: boolean;
+                sent: boolean;
+                message: string;
+              }>((resolve) =>
+                setTimeout(
+                  () =>
+                    resolve({
+                      configured: emailConfigured,
+                      sent: false,
+                      message: 'Welcome email queued for background delivery.',
+                    }),
+                  3000
+                )
+              ),
+            ]);
 
       const invitationStatus = emailResult.sent
         ? 'PROVIDER_ACCEPTED'

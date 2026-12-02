@@ -295,6 +295,9 @@ function createTransporter() {
     host: env.smtpHost,
     port: env.smtpPort,
     secure: env.smtpSecure,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: env.smtpUser,
       pass: env.smtpPass,
@@ -460,11 +463,15 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
     updatedAt: now,
   };
 
+  await adminDb.collection('emailLogs').doc(logId).set(logRecord);
+
   if (!isEmailProviderConfigured()) {
     logRecord.status = 'QUEUED';
     logRecord.failureReason =
       'SMTP credentials are not configured; email queued in outbox without blocking.';
-    await adminDb.collection('emailLogs').doc(logId).set(logRecord);
+    await adminDb.collection('emailLogs').doc(logId).update({
+      failureReason: logRecord.failureReason,
+    });
     return {
       configured: false,
       sent: false,
@@ -491,7 +498,13 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
     logRecord.lastAttemptAt = finishedAt;
     logRecord.nextRetryAt = null;
     logRecord.updatedAt = finishedAt;
-    await adminDb.collection('emailLogs').doc(logId).set(logRecord);
+    await adminDb.collection('emailLogs').doc(logId).update({
+      status: 'PROVIDER_ACCEPTED',
+      providerReference: logRecord.providerReference,
+      lastAttemptAt: finishedAt,
+      nextRetryAt: null,
+      updatedAt: finishedAt,
+    });
 
     return {
       configured: true,
@@ -507,7 +520,13 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
     logRecord.lastAttemptAt = failedAt;
     logRecord.nextRetryAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
     logRecord.updatedAt = failedAt;
-    await adminDb.collection('emailLogs').doc(logId).set(logRecord);
+    await adminDb.collection('emailLogs').doc(logId).update({
+      status: 'FAILED',
+      failureReason: logRecord.failureReason,
+      lastAttemptAt: failedAt,
+      nextRetryAt: logRecord.nextRetryAt,
+      updatedAt: failedAt,
+    });
 
     return {
       configured: true,
