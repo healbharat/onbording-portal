@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import sharp from 'sharp';
 
 // ============================================================================
 // In-Memory Firebase Admin & Firestore Mock for Phase 2 E2E & Security Tests
@@ -243,8 +244,11 @@ import { createApp } from '../src/app.js';
 
 const app = createApp();
 
-const SAMPLE_PDF_BUFFER = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF');
-const SAMPLE_JPEG_BUFFER = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const SAMPLE_JPEG_BUFFER = await sharp({
+  create: { width: 120, height: 120, channels: 3, background: { r: 16, g: 36, b: 59 } },
+})
+  .jpeg({ quality: 80 })
+  .toBuffer();
 const SAMPLE_PNG_BUFFER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
 const EXECUTABLE_BUFFER = Buffer.from('MZ\x90\x00This is an exe');
 
@@ -467,14 +471,13 @@ describe('Heal Bharat WorkDesk Phase 2 — Complete DP01–DP10 & Security Suite
 
     const uploadedDocIds: string[] = [];
     for (const item of mandatoryReqs) {
-      const isPhoto = item.requirement.documentType === 'PASSPORT_PHOTO';
       const up = await request(app)
         .post(`/api/v1/student/documents/${item.requirement.id}/upload`)
         .set('Authorization', studentHeader)
         .attach(
           'file',
-          isPhoto ? SAMPLE_JPEG_BUFFER : SAMPLE_PDF_BUFFER,
-          isPhoto ? 'photo.jpg' : 'doc.pdf'
+          SAMPLE_JPEG_BUFFER,
+          item.requirement.documentType === 'PASSPORT_PHOTO' ? 'photo.jpg' : 'id-proof.jpg'
         );
       expect(up.status).toBe(201);
       uploadedDocIds.push(up.body.data.id);

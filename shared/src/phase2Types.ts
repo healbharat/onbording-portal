@@ -234,7 +234,7 @@ export interface CandidateDocumentRecord {
   latestFileSizeBytes: number | null;
   latestSha256: string | null;
   latestStoragePath: string | null;
-  scanStatus: 'PENDING' | 'CLEAN' | 'FAILED';
+  scanStatus: 'PENDING' | 'CLEAN' | 'IMAGE_SANITIZED' | 'FAILED';
   rejectionReason: string;
   adminRemarks: string;
   expiryDate: string | null;
@@ -257,7 +257,7 @@ export interface DocumentVersionRecord {
   fileSizeBytes: number;
   sha256: string;
   storagePath: string;
-  scanStatus: 'PENDING' | 'CLEAN' | 'FAILED';
+  scanStatus: 'PENDING' | 'CLEAN' | 'IMAGE_SANITIZED' | 'FAILED';
   status: DocumentStatus;
   uploadedAt: string;
 }

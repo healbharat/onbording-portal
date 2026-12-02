@@ -97,7 +97,7 @@ export const documentRequirementSchema = z.object({
   description: z.string().trim().max(1000).default(''),
   instructions: z.string().trim().max(1000).default(''),
   isMandatory: z.boolean().default(true),
-  acceptedMimeTypes: z.array(z.string().trim()).min(1).default(['image/jpeg', 'application/pdf']),
+  acceptedMimeTypes: z.array(z.string().trim()).min(1).default(['image/jpeg']),
   maxFileSizeBytes: z.coerce.number().int().positive().max(5 * 1024 * 1024).default(50 * 1024),
   maxFiles: z.coerce.number().int().min(1).max(5).default(1),
   requiresVerification: z.boolean().default(true),

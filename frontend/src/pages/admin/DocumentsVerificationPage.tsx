@@ -237,7 +237,19 @@ export function DocumentsVerificationPage() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Badge variant="success">Scan: {detail.document.scanStatus}</Badge>
+                    <Badge
+                      variant={
+                        detail.document.scanStatus === 'CLEAN'
+                          ? 'success'
+                          : detail.document.scanStatus === 'IMAGE_SANITIZED'
+                          ? 'info'
+                          : 'warning'
+                      }
+                    >
+                      {detail.document.scanStatus === 'IMAGE_SANITIZED'
+                        ? 'Image Sanitized (Re-encoded JPEG)'
+                        : `AV Scan: ${detail.document.scanStatus}`}
+                    </Badge>
                     {previewUrl && (
                       <a
                         href={previewUrl}

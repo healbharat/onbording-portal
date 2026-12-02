@@ -106,7 +106,7 @@ export function StudentDocumentsPage() {
     <div className="space-y-6">
       <PageHeader
         title="My Documents (DP04)"
-        description="Upload your 2 required documents (Passport Photo in JPG/JPEG and Identity Proof in JPG/JPEG or PDF; max 50 KB each). Large JPG/JPEG images are automatically compressed."
+        description="Upload your 2 required documents (Passport Photo and Identity Proof) as JPG/JPEG images (max 50 KB each; large images are automatically compressed)."
         actions={
           <Button
             variant="secondary"

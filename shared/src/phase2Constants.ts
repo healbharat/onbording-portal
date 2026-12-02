@@ -253,5 +253,5 @@ export const DEFAULT_DP_TASKS = [
   },
 ] as const;
 
-export const DEFAULT_ALLOWED_FILE_TYPES = ['image/jpeg', 'application/pdf'] as const;
+export const DEFAULT_ALLOWED_FILE_TYPES = ['image/jpeg'] as const;
 export const DEFAULT_MAX_FILE_SIZE_BYTES = 50 * 1024; // 50 KB

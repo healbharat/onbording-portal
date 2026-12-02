@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import sharp, { type Metadata } from 'sharp';
 import { env, isMalwareScannerConfigured, isStorageConfigured } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 
@@ -147,23 +148,24 @@ export function getStorageStatus() {
   const configured = isStorageConfigured();
   const scannerConfigured =
     process.env.NODE_ENV === 'test' ? true : isMalwareScannerConfigured();
-  const uploadsEnabled = configured && scannerConfigured;
+  const uploadsEnabled = configured;
 
   let message: string;
   if (!configured) {
     message =
-      'File uploads and persistent PDF storage are disabled because no external storage provider is configured. Generated PDFs can still be downloaded directly.';
+      'File uploads and persistent storage are disabled because no external storage provider is configured. Generated PDFs can still be downloaded directly.';
   } else if (!scannerConfigured) {
     message =
-      'Document uploads are disabled (fail-closed) because no production malware scanner (MALWARE_SCANNER_URL) is configured. Running ClamAV requires >= 2 GB RAM and cannot operate safely on Render Free (512 MB RAM).';
+      'Restricted JPEG-only document uploads are active (decoded, metadata-stripped, and re-encoded via Sharp as IMAGE_SANITIZED). PDF and other file uploads remain disabled (fail-closed) until MALWARE_SCANNER_URL is configured.';
   } else {
-    message = `External object storage is active (${process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider}).`;
+    message = `External object storage and malware scanner are active (${process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider}).`;
   }
 
   return {
     configured,
     provider: process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider,
     uploadsEnabled,
+    imageSanitizationEnabled: configured,
     malwareScannerConfigured: scannerConfigured,
     message,
   };
@@ -280,6 +282,148 @@ export async function scanFileBuffer(
   }
 
   return { clean: true, scanner: 'builtin-dev-signature' };
+}
+
+const MAX_SANITIZED_INPUT_PIXELS = 4_000_000; // 4 MP cap to block decompression bombs
+const MAX_SANITIZED_DIMENSION = 2000;
+const TARGET_SANITIZED_DIMENSION = 1400;
+
+export interface SanitizedImageResult {
+  buffer: Buffer;
+  width: number;
+  height: number;
+  sha256: string;
+  scanStatus: 'IMAGE_SANITIZED' | 'CLEAN';
+}
+
+/**
+ * Strict backend JPEG sanitization pipeline:
+ * 1. Verifies JPEG magic bytes and rejects executable/EICAR markers
+ * 2. Decodes the full image with Sharp using strict pixel limits (decompression bomb protection)
+ *    and failOn: 'error' (rejects truncated/corrupted JPEGs)
+ * 3. Strips all EXIF/XMP/IPTC/ICC metadata and re-encodes as a fresh JPEG within maxBytes
+ * 4. Marks output as IMAGE_SANITIZED (or CLEAN only if external AV scanner also scanned it)
+ */
+export async function sanitizeJpegUploadBuffer(
+  inputBuffer: Buffer,
+  maxBytes = 50 * 1024
+): Promise<SanitizedImageResult> {
+  if (inputBuffer.length === 0 || inputBuffer.length > maxBytes) {
+    throw new AppError(
+      400,
+      'INVALID_IMAGE_SIZE',
+      `Image size exceeds maximum allowed (${Math.round(maxBytes / 1024)} KB).`
+    );
+  }
+
+  const detected = detectMimeTypeFromMagicBytes(inputBuffer);
+  if (detected !== 'image/jpeg') {
+    throw new AppError(
+      400,
+      'UNSUPPORTED_IMAGE_FORMAT',
+      'Only valid JPEG images are accepted. PDF and other formats are currently disabled.'
+    );
+  }
+
+  const eicar = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+  if (inputBuffer.toString('utf8', 0, Math.min(inputBuffer.length, 512)).includes(eicar)) {
+    throw new AppError(400, 'SECURITY_SCAN_FAILED', 'Malware test signature detected (EICAR).');
+  }
+
+  let meta: Metadata;
+  try {
+    meta = await sharp(inputBuffer, {
+      limitInputPixels: MAX_SANITIZED_INPUT_PIXELS,
+      failOn: 'error',
+    }).metadata();
+  } catch (err) {
+    throw new AppError(
+      400,
+      'CORRUPTED_IMAGE',
+      `Image could not be safely decoded: ${err instanceof Error ? err.message : 'Malformed or oversized pixel dimensions'}`
+    );
+  }
+
+  if (
+    meta.format !== 'jpeg' ||
+    !meta.width ||
+    !meta.height ||
+    meta.width > MAX_SANITIZED_DIMENSION ||
+    meta.height > MAX_SANITIZED_DIMENSION
+  ) {
+    throw new AppError(
+      400,
+      'INVALID_IMAGE_DIMENSIONS',
+      `Invalid JPEG or dimensions exceed ${MAX_SANITIZED_DIMENSION}x${MAX_SANITIZED_DIMENSION} pixels.`
+    );
+  }
+
+  // Decode full image, auto-rotate from EXIF orientation, strip all metadata, and re-encode fresh JPEG
+  const qualities = [82, 72, 62];
+  let sanitizedBuffer: Buffer | null = null;
+  let outWidth = meta.width;
+  let outHeight = meta.height;
+
+  for (const quality of qualities) {
+    try {
+      const pipeline = sharp(inputBuffer, {
+        limitInputPixels: MAX_SANITIZED_INPUT_PIXELS,
+        failOn: 'error',
+      })
+        .rotate()
+        .resize({
+          width: TARGET_SANITIZED_DIMENSION,
+          height: TARGET_SANITIZED_DIMENSION,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .jpeg({ quality, progressive: false, mozjpeg: false });
+
+      const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
+      if (data.length <= maxBytes) {
+        sanitizedBuffer = data;
+        outWidth = info.width;
+        outHeight = info.height;
+        break;
+      }
+    } catch (err) {
+      throw new AppError(
+        400,
+        'CORRUPTED_IMAGE',
+        `Image decoding failed: ${err instanceof Error ? err.message : 'Corrupted JPEG stream'}`
+      );
+    }
+  }
+
+  if (!sanitizedBuffer) {
+    throw new AppError(
+      400,
+      'IMAGE_TOO_LARGE_AFTER_SANITIZATION',
+      `Sanitized JPEG exceeds the ${Math.round(maxBytes / 1024)} KB limit. Please compress or crop closer before uploading.`
+    );
+  }
+
+  // If external private AV scanner is explicitly configured, also scan the sanitized JPEG
+  let scanStatus: 'IMAGE_SANITIZED' | 'CLEAN' = 'IMAGE_SANITIZED';
+  if (env.malwareScannerUrl) {
+    const extScan = await scanFileBuffer(sanitizedBuffer);
+    if (!extScan.clean) {
+      throw new AppError(400, 'SECURITY_SCAN_FAILED', `Security scan failed: ${extScan.reason}`);
+    }
+    scanStatus = 'CLEAN';
+  }
+
+  return {
+    buffer: sanitizedBuffer,
+    width: outWidth,
+    height: outHeight,
+    sha256: computeBufferSha256(sanitizedBuffer),
+    scanStatus,
+  };
+}
+
+function computeBufferSha256(buffer: Buffer): string {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
 export async function savePrivateFile(

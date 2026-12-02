@@ -24,6 +24,7 @@ import {
   detectMimeTypeFromMagicBytes,
   readPrivateFile,
   sanitizeFileName,
+  sanitizeJpegUploadBuffer,
   savePrivateFile,
   scanFileBuffer,
 } from '../services/storageService.js';
@@ -60,12 +61,16 @@ const DEFAULT_REQUIREMENTS = [
     description:
       'Masked Aadhaar (last 4 digits visible only), College ID, Voter ID, Driving License, or Passport.',
     instructions:
-      'Do not upload unmasked Aadhaar. Upload JPG/JPEG (auto-compressed) or a legible PDF within 50 KB.',
+      'Do not upload unmasked Aadhaar. Upload JPG or JPEG only (max 50 KB; auto-compressed). PDF uploads are temporarily disabled.',
     isMandatory: true,
-    acceptedMimeTypes: ['image/jpeg', 'application/pdf'],
+    acceptedMimeTypes: ['image/jpeg'],
     maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
   },
 ];
+
+function isAllowedScanStatus(status: CandidateDocumentRecord['scanStatus']): boolean {
+  return status === 'CLEAN' || status === 'IMAGE_SANITIZED';
+}
 
 async function ensureDefaultRequirements(actorUid = 'SYSTEM'): Promise<DocumentRequirementRecord[]> {
   const snap = await adminDb.collection('documentRequirements').get();
@@ -328,8 +333,8 @@ documentRouter.get(
       const doc = docSnap.data() as CandidateDocumentRecord;
       if (!doc.latestStoragePath) throw Errors.notFound('No uploaded file found');
 
-      if (doc.scanStatus !== 'CLEAN') {
-        throw Errors.forbidden('Document is quarantined or failed malware scan.');
+      if (!isAllowedScanStatus(doc.scanStatus)) {
+        throw Errors.forbidden('Document is quarantined or failed security validation.');
       }
 
       const { buffer, contentType } = await readPrivateFile(doc.latestStoragePath);
@@ -368,8 +373,8 @@ documentRouter.post(
         if (!doc.latestStoragePath) {
           throw Errors.badRequest('Cannot verify a document without an uploaded file. Use WAIVED if waiving this requirement.');
         }
-        if (doc.scanStatus !== 'CLEAN') {
-          throw Errors.forbidden('Document cannot be verified until security and malware checks pass.');
+        if (!isAllowedScanStatus(doc.scanStatus)) {
+          throw Errors.forbidden('Document cannot be verified until security checks pass.');
         }
       }
 
@@ -567,19 +572,46 @@ documentRouter.post(
         throw Errors.conflict('Verified documents cannot be overwritten by candidates.');
       }
 
-      // Malware scan
-      const scan = await scanFileBuffer(req.file.buffer);
-      if (!scan.clean) {
+      // Sanitize JPEG via full Sharp decode + metadata strip + re-encode,
+      // or run fail-closed AV scan for any non-JPEG format.
+      let finalBuffer: Buffer;
+      let finalMime = detectedMime;
+      let finalSha256: string;
+      let finalScanStatus: CandidateDocumentRecord['scanStatus'];
+      let sanitizedName = sanitizeFileName(req.file.originalname);
+
+      try {
+        if (detectedMime === 'image/jpeg') {
+          const sanitizedImg = await sanitizeJpegUploadBuffer(req.file.buffer, maxBytes);
+          finalBuffer = sanitizedImg.buffer;
+          finalMime = 'image/jpeg';
+          finalSha256 = sanitizedImg.sha256;
+          finalScanStatus = sanitizedImg.scanStatus; // 'IMAGE_SANITIZED' or 'CLEAN'
+          if (!/\.jpe?g$/i.test(sanitizedName)) {
+            sanitizedName = `${sanitizedName.replace(/\.[^.]+$/, '') || 'document'}.jpg`;
+          }
+        } else {
+          const scan = await scanFileBuffer(req.file.buffer);
+          if (!scan.clean) {
+            throw Errors.badRequest(`Security scan failed: ${scan.reason}`);
+          }
+          finalBuffer = req.file.buffer;
+          finalSha256 = '';
+          finalScanStatus = 'CLEAN';
+        }
+      } catch (secErr) {
         await recordAuditLog({
           eventType: 'DOCUMENT_SCAN_FAILED',
           actorUid: uid,
           actorRole: 'STUDENT',
           targetUid: uid,
-          action: `File scan failed for ${requirement.title}: ${scan.reason}`,
+          action: `Security validation failed for ${requirement.title}: ${
+            secErr instanceof Error ? secErr.message : 'Rejected'
+          }`,
           result: 'FAILURE',
           requestId: req.requestId,
         });
-        throw Errors.badRequest(`Security scan failed: ${scan.reason}`);
+        throw secErr;
       }
 
       const candSnap = await adminDb.collection('candidates').doc(uid).get();
@@ -589,10 +621,11 @@ documentRouter.post(
       const docId = existingDoc?.id || crypto.randomUUID();
       const nextVersion = (existingDoc?.currentVersion || 0) + 1;
       const versionId = crypto.randomUUID();
-      const sanitized = sanitizeFileName(req.file.originalname);
-      const storagePath = `candidates/${uid}/documents/${requirementId}/v${nextVersion}/${versionId}-${sanitized}`;
+      const storagePath = `candidates/${uid}/documents/${requirementId}/v${nextVersion}/${versionId}-${sanitizedName}`;
 
-      const { sha256 } = await savePrivateFile(storagePath, req.file.buffer, detectedMime);
+      // Store ONLY the sanitized/validated buffer, never the raw untrusted upload
+      const { sha256 } = await savePrivateFile(storagePath, finalBuffer, finalMime);
+      const recordedSha256 = finalSha256 || sha256;
 
       const versionRecord: DocumentVersionRecord = {
         id: versionId,
@@ -601,12 +634,12 @@ documentRouter.post(
         requirementId,
         version: nextVersion,
         fileName: req.file.originalname,
-        sanitizedFileName: sanitized,
-        mimeType: detectedMime,
-        fileSizeBytes: req.file.size,
-        sha256,
+        sanitizedFileName: sanitizedName,
+        mimeType: finalMime,
+        fileSizeBytes: finalBuffer.length,
+        sha256: recordedSha256,
         storagePath,
-        scanStatus: 'CLEAN',
+        scanStatus: finalScanStatus,
         status: 'UPLOADED',
         uploadedAt: now,
       };
@@ -622,12 +655,12 @@ documentRouter.post(
         status: 'UPLOADED',
         currentVersion: nextVersion,
         latestVersionId: versionId,
-        latestFileName: sanitized,
-        latestMimeType: detectedMime,
-        latestFileSizeBytes: req.file.size,
-        latestSha256: sha256,
+        latestFileName: sanitizedName,
+        latestMimeType: finalMime,
+        latestFileSizeBytes: finalBuffer.length,
+        latestSha256: recordedSha256,
         latestStoragePath: storagePath,
-        scanStatus: 'CLEAN',
+        scanStatus: finalScanStatus,
         rejectionReason: '',
         adminRemarks: existingDoc?.adminRemarks || '',
         expiryDate: (req.body as { expiryDate?: string })?.expiryDate || null,
@@ -650,7 +683,13 @@ documentRouter.post(
         targetUid: uid,
         action: `Uploaded ${requirement.title} (v${nextVersion})`,
         requestId: req.requestId,
-        metadata: { docId, versionId, sha256, mimeType: detectedMime },
+        metadata: {
+          docId,
+          versionId,
+          sha256: recordedSha256,
+          mimeType: finalMime,
+          scanStatus: finalScanStatus,
+        },
       });
 
       sendSuccess(res, docRecord, 201);
@@ -676,8 +715,8 @@ documentRouter.get(
       if (doc.candidateUid !== uid) {
         throw Errors.forbidden('You can only download your own documents.');
       }
-      if (doc.scanStatus !== 'CLEAN') {
-        throw Errors.forbidden('Document is quarantined or failed malware scan.');
+      if (!isAllowedScanStatus(doc.scanStatus)) {
+        throw Errors.forbidden('Document is quarantined or failed security validation.');
       }
       if (!doc.latestStoragePath) throw Errors.notFound('No uploaded file found');
 

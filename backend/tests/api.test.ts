@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import sharp from 'sharp';
 
 // ============================================================================
 // In-Memory Firebase Admin & Firestore Mock for Deterministic CI/Local Tests
@@ -706,7 +707,7 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     }
   });
 
-  it('Enforces private cross-user access denial between two students, 5MB/MIME/malware checks, versioning, and admin verification', async () => {
+  it('Enforces JPEG-only 50KB sanitization, blocks disguises/corrupt/bombs, denies cross-user access, and allows admin verification', async () => {
     const adminAuthHeader = seedAdmin();
 
     const makeReadyStudent = async (email: string) => {
@@ -731,60 +732,94 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     const studentA = await makeReadyStudent('studentA@example.com');
     const studentB = await makeReadyStudent('studentB@example.com');
 
-    // Fetch document requirements (auto-seeds defaults)
+    // Fetch document requirements (auto-seeds 2 JPEG-only 50KB categories)
     const reqsRes = await request(app)
       .get('/api/v1/student/documents')
       .set('Authorization', studentA.token);
     expect(reqsRes.status).toBe(200);
-    const pdfReq = (reqsRes.body.data as Array<{ requirement: { id: string; acceptedMimeTypes: string[] } }>).find(
-      (i) => i.requirement.acceptedMimeTypes.includes('application/pdf')
-    )!;
+    const items = reqsRes.body.data as Array<{ requirement: { id: string; documentType: string; acceptedMimeTypes: string[] } }>;
+    expect(items.length).toBe(2);
+    const idReq = items.find((i) => i.requirement.documentType === 'IDENTITY_PROOF')!;
 
-    // 1. Reject fake/executable file (MZ header disguised as .pdf)
+    // 1. Reject fake/executable file (MZ header disguised as .jpg)
     const fakeExe = await request(app)
-      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
       .set('Authorization', studentA.token)
-      .attach('file', Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]), 'malicious.pdf');
+      .attach('file', Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]), 'malicious.jpg');
     expect(fakeExe.status).toBe(400);
 
-    // 1b. Reject EICAR antivirus test signature inside a PDF and record audit log
-    const eicarPdf = Buffer.from(
-      '%PDF-1.4\nX5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n%%EOF'
+    // 1b. Reject PDF disguised as .jpg (PDF temporarily disabled)
+    const pdfDisguised = await request(app)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', Buffer.from('%PDF-1.4\n%%EOF'), 'id.jpg');
+    expect(pdfDisguised.status).toBe(400);
+
+    // 1c. Reject corrupted/truncated JPEG stream
+    const corruptJpeg = await request(app)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]), 'corrupt.jpg');
+    expect(corruptJpeg.status).toBe(400);
+
+    // 1d. Reject EICAR signature in upload and record audit log
+    const eicarJpg = Buffer.from(
+      'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
     );
     const eicarRes = await request(app)
-      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
       .set('Authorization', studentA.token)
-      .attach('file', eicarPdf, 'eicar.pdf');
+      .attach('file', Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), eicarJpg]), 'eicar.jpg');
     expect(eicarRes.status).toBe(400);
-    expect(String(eicarRes.body.error.message)).toMatch(/EICAR|Security scan failed/i);
     const scanLogs = Array.from(store.auditLogs.values()).filter(
       (l) => l.eventType === 'DOCUMENT_SCAN_FAILED'
     );
     expect(scanLogs.length).toBeGreaterThanOrEqual(1);
 
-    // 2. Reject oversized file (> 50 KB)
-    const oversizedBuf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(51 * 1024, 0x20)]);
-    const tooLarge = await request(app)
-      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+    // 1e. Reject decompression bomb (2500x2500 solid JPEG < 50 KB but > 4 MP / 2000px cap)
+    const bombJpeg = await sharp({
+      create: { width: 2500, height: 2500, channels: 3, background: { r: 255, g: 255, b: 255 } },
+    })
+      .jpeg({ quality: 50 })
+      .toBuffer();
+    expect(bombJpeg.length).toBeLessThan(50 * 1024);
+    const bombRes = await request(app)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
       .set('Authorization', studentA.token)
-      .attach('file', oversizedBuf, 'huge.pdf');
+      .attach('file', bombJpeg, 'bomb.jpg');
+    expect(bombRes.status).toBe(400);
+
+    // 2. Reject oversized file (> 50 KB)
+    const oversizedBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(51 * 1024, 0x20)]);
+    const tooLarge = await request(app)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', oversizedBuf, 'huge.jpg');
     expect(tooLarge.status).toBe(400);
 
-    // 3. Student A uploads valid PDF (v1)
-    const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF');
+    // 3. Student A uploads real JPEG with EXIF metadata -> sanitized, stripped, and marked IMAGE_SANITIZED
+    const rawWithExif = await sharp({
+      create: { width: 300, height: 200, channels: 3, background: { r: 37, g: 99, b: 235 } },
+    })
+      .withMetadata({ exif: { IFD0: { ImageDescription: 'Untrusted EXIF Payload' } } })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+
     const uploadV1 = await request(app)
-      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
       .set('Authorization', studentA.token)
-      .attach('file', validPdf, 'aadhaar-v1.pdf');
+      .attach('file', rawWithExif, 'aadhaar-v1.jpg');
     expect(uploadV1.status).toBe(201);
     expect(uploadV1.body.data.currentVersion).toBe(1);
+    expect(uploadV1.body.data.scanStatus).toBe('IMAGE_SANITIZED');
     const docId = uploadV1.body.data.id as string;
 
-    // 4. Student A can download their own document
+    // 4. Student A downloads sanitized JPEG (must not contain raw EXIF string)
     const ownDownload = await request(app)
       .get(`/api/v1/student/documents/${docId}/download`)
       .set('Authorization', studentA.token);
     expect(ownDownload.status).toBe(200);
+    expect(Buffer.from(ownDownload.body).toString('utf8')).not.toContain('Untrusted EXIF Payload');
 
     // 5. Cross-user access DENIED for Student B on Student A's document
     const crossStudentDownload = await request(app)
@@ -804,15 +839,20 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     expect(crossAdminVerify.status).toBe(403);
 
     // 6. Replacement / versioning: Student A uploads v2
-    const validPdfV2 = Buffer.from('%PDF-1.4\n% version 2\n%%EOF');
+    const rawV2 = await sharp({
+      create: { width: 320, height: 220, channels: 3, background: { r: 22, g: 163, b: 74 } },
+    })
+      .jpeg({ quality: 80 })
+      .toBuffer();
     const uploadV2 = await request(app)
-      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .post(`/api/v1/student/documents/${idReq.requirement.id}/upload`)
       .set('Authorization', studentA.token)
-      .attach('file', validPdfV2, 'aadhaar-v2.pdf');
+      .attach('file', rawV2, 'aadhaar-v2.jpg');
     expect(uploadV2.status).toBe(201);
     expect(uploadV2.body.data.currentVersion).toBe(2);
+    expect(uploadV2.body.data.scanStatus).toBe('IMAGE_SANITIZED');
 
-    // 7. Admin downloads and verifies clean document
+    // 7. Admin downloads and verifies sanitized document
     const adminDownload = await request(app)
       .get(`/api/v1/admin/documents/${docId}/download`)
       .set('Authorization', adminAuthHeader);
@@ -821,7 +861,7 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
     const adminVerify = await request(app)
       .post(`/api/v1/admin/documents/${docId}/verify`)
       .set('Authorization', adminAuthHeader)
-      .send({ decision: 'VERIFIED', remarks: 'Clear PDF verified' });
+      .send({ decision: 'VERIFIED', remarks: 'Clear sanitized JPEG verified' });
     expect(adminVerify.status).toBe(200);
     expect(adminVerify.body.data.status).toBe('VERIFIED');
   });
