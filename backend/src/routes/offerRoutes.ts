@@ -17,7 +17,13 @@ import { authenticate, requireRole, requireSetupComplete } from '../middleware/a
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { getCompanySettings } from '../services/companySettingsService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  notifyAdmins,
+  sendAdminEventEmailSafe,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
+import { autoAssignStandardOnboardingForCandidate } from '../services/onboardingSetupService.js';
 import {
   generateOfferAcceptancePdfBuffer,
   generateOfferPdfBuffer,
@@ -210,6 +216,12 @@ offerRouter.post(
         throw Errors.badRequest(`Cannot issue offer from status ${offer.status}.`);
       }
 
+      const autoAssignment = await autoAssignStandardOnboardingForCandidate({
+        candidateUid: offer.candidateUid,
+        actorUid: req.auth!.uid,
+        requestId: req.requestId,
+      });
+
       const now = new Date().toISOString();
       await ref.update({
         status: 'ISSUED',
@@ -219,13 +231,22 @@ offerRouter.post(
         updatedAt: now,
       });
 
-      await createNotification({
-        recipientUid: offer.candidateUid,
-        type: 'GENERAL',
-        title: 'Offer Letter Issued',
-        message: `Your offer letter (${offer.offerReferenceNumber}) for ${offer.designation} has been issued. Please review and respond.`,
-        actionUrl: '/student/offer-letter',
-      });
+      await Promise.all([
+        createNotification({
+          recipientUid: offer.candidateUid,
+          type: 'GENERAL',
+          title: 'Offer Letter Issued',
+          message: `Your offer letter (${offer.offerReferenceNumber}) for ${offer.designation} has been issued. Your onboarding workflow is ready—please review and respond.`,
+          actionUrl: '/student/offer-letter',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: offer.candidateUid,
+          eventKey: 'OFFER_LETTER_ISSUED',
+          variables: {
+            designation: offer.designation,
+          },
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'OFFER_ISSUED',
@@ -234,7 +255,7 @@ offerRouter.post(
         targetUid: offer.candidateUid,
         action: `Issued offer letter ${offer.offerReferenceNumber} v${offer.currentVersion}`,
         requestId: req.requestId,
-        metadata: { offerId: id, version: offer.currentVersion },
+        metadata: { offerId: id, version: offer.currentVersion, autoAssignment },
       });
 
       const updated = await ref.get();
@@ -546,6 +567,22 @@ offerRouter.post(
           metadata: { offerId, reason: body.declineReason },
         });
 
+        await Promise.all([
+          notifyAdmins({
+            type: 'GENERAL',
+            title: 'Offer Letter Declined',
+            message: `${offer.candidateFullName} (${offer.candidateId}) declined offer letter ${offer.offerReferenceNumber}.`,
+            actionUrl: `/admin/onboarding/${uid}`,
+          }),
+          sendAdminEventEmailSafe({
+            eventKey: 'ADMIN_OFFER_DECLINED',
+            candidateUid: uid,
+            subject: `Offer Declined: ${offer.candidateFullName} (${offer.offerReferenceNumber})`,
+            html: `<p>${offer.candidateFullName} (${offer.candidateId}) declined offer letter ${offer.offerReferenceNumber}. Reason: ${body.declineReason || 'Not specified'}</p>`,
+            text: `${offer.candidateFullName} (${offer.candidateId}) declined offer letter ${offer.offerReferenceNumber}. Reason: ${body.declineReason || 'Not specified'}`,
+          }),
+        ]);
+
         sendSuccess(res, { status: 'DECLINED' });
         return;
       }
@@ -596,6 +633,13 @@ offerRouter.post(
       });
       await batch.commit();
 
+      // Ensure standard onboarding & agreements are assigned if not yet present
+      await autoAssignStandardOnboardingForCandidate({
+        candidateUid: uid,
+        actorUid: 'SYSTEM',
+        requestId: req.requestId,
+      }).catch(() => null);
+
       // Complete DP01 if active in workflow
       await completeTaskByProcessCode({
         candidateUid: uid,
@@ -605,6 +649,26 @@ offerRouter.post(
         actorRole: 'STUDENT',
         requestId: req.requestId,
       });
+
+      await Promise.all([
+        notifyAdmins({
+          type: 'GENERAL',
+          title: 'Offer Letter Accepted',
+          message: `${acceptance.candidateNameSnapshot} (${candidate.candidateId}) accepted offer letter ${offer.offerReferenceNumber}.`,
+          actionUrl: `/admin/onboarding/${uid}`,
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: uid,
+          eventKey: 'OFFER_ACCEPTANCE_CONFIRMATION',
+        }),
+        sendAdminEventEmailSafe({
+          eventKey: 'ADMIN_OFFER_ACCEPTED',
+          candidateUid: uid,
+          subject: `Offer Accepted: ${acceptance.candidateNameSnapshot} (${offer.offerReferenceNumber})`,
+          html: `<p>${acceptance.candidateNameSnapshot} (${candidate.candidateId}) accepted offer letter ${offer.offerReferenceNumber}.</p>`,
+          text: `${acceptance.candidateNameSnapshot} (${candidate.candidateId}) accepted offer letter ${offer.offerReferenceNumber}.`,
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'OFFER_ACCEPTED',

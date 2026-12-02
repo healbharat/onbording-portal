@@ -39,7 +39,11 @@ const authUsers = new Map<
 let uidCounter = 1;
 
 function getCollectionMap(name: string): Map<string, Record<string, unknown>> {
-  return (store as Record<string, Map<string, Record<string, unknown>>>)[name]!;
+  const dict = store as Record<string, Map<string, Record<string, unknown>>>;
+  if (!dict[name]) {
+    dict[name] = new Map();
+  }
+  return dict[name]!;
 }
 
 function makeDocRef(colName: string, docId: string) {

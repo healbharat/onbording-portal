@@ -2,6 +2,7 @@ import type { AuditLogRecord } from '@workdesk/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  ArrowRight,
   Building2,
   CheckCircle2,
   Clock,
@@ -34,6 +35,20 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { apiRequest } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
 
+interface ActionQueueItem {
+  uid: string;
+  candidateId: string;
+  displayName: string;
+  currentProcessCode: string | null;
+  currentTaskTitle: string;
+  responsibleRole: 'ADMIN' | 'STUDENT' | 'COMPLETED';
+  nextRequiredAction: string;
+  blocker: string | null;
+  lastActivityAt: string;
+  actionLabel: string;
+  actionUrl: string;
+}
+
 interface AdminDashboardData {
   stats: {
     totalCandidates: number;
@@ -61,6 +76,14 @@ interface AdminDashboardData {
     createdAt: string;
   }>;
   recentActivity: AuditLogRecord[];
+  actionQueues?: {
+    profilesAwaitingOffer: ActionQueueItem[];
+    offersAwaitingAcceptance: ActionQueueItem[];
+    documentsAwaitingVerification: ActionQueueItem[];
+    studentsRequiringAction: ActionQueueItem[];
+    finalHrApprovalPending: ActionQueueItem[];
+    completedOnboarding: ActionQueueItem[];
+  };
 }
 
 const CHART_COLORS = ['#10243B', '#2563EB', '#16A34A', '#D97706', '#64748B', '#0EA5E9'];
@@ -169,6 +192,111 @@ export function AdminDashboardPage() {
           );
         })}
       </div>
+
+      {/* Workday-Style Onboarding Action Queues */}
+      {data.actionQueues && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">Onboarding Action Queues</h2>
+              <p className="text-xs text-[#64748B]">
+                Live work queues organized by responsible owner and next required step.
+              </p>
+            </div>
+            <Link to="/admin/onboarding-setup">
+              <Button size="sm" variant="outline">
+                Onboarding Setup Center
+              </Button>
+            </Link>
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            {[
+              {
+                key: 'profilesAwaitingOffer',
+                title: 'Profiles Awaiting Offer',
+                items: data.actionQueues.profilesAwaitingOffer,
+              },
+              {
+                key: 'offersAwaitingAcceptance',
+                title: 'Offers Awaiting Acceptance',
+                items: data.actionQueues.offersAwaitingAcceptance,
+              },
+              {
+                key: 'documentsAwaitingVerification',
+                title: 'Documents Awaiting Verification',
+                items: data.actionQueues.documentsAwaitingVerification,
+              },
+              {
+                key: 'studentsRequiringAction',
+                title: 'Students Requiring Action',
+                items: data.actionQueues.studentsRequiringAction,
+              },
+              {
+                key: 'finalHrApprovalPending',
+                title: 'Final HR Approval Pending',
+                items: data.actionQueues.finalHrApprovalPending,
+              },
+              {
+                key: 'completedOnboarding',
+                title: 'Completed Onboarding',
+                items: data.actionQueues.completedOnboarding,
+              },
+            ].map((queue) => (
+              <Card key={queue.key}>
+                <CardHeader className="flex flex-row items-center justify-between py-3">
+                  <CardTitle className="text-xs font-semibold text-[#0F172A]">
+                    {queue.title}
+                  </CardTitle>
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-[#10243B]">
+                    {queue.items.length}
+                  </span>
+                </CardHeader>
+                <CardContent className="divide-y divide-[#E2E8F0] p-0">
+                  {queue.items.length === 0 ? (
+                    <p className="px-4 py-4 text-xs text-[#64748B]">No candidates in this queue.</p>
+                  ) : (
+                    queue.items.slice(0, 5).map((item) => (
+                      <div
+                        key={`${queue.key}-${item.uid}`}
+                        className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-[#0F172A]">{item.displayName}</span>
+                            <span className="font-mono text-[11px] text-[#64748B]">
+                              {item.candidateId}
+                            </span>
+                            {item.currentProcessCode && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB]">
+                                {item.currentProcessCode}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[#475569]">
+                            {item.responsibleRole} · {item.nextRequiredAction}
+                          </p>
+                          {item.blocker && (
+                            <p className="mt-0.5 text-[11px] text-[#DC2626]">{item.blocker}</p>
+                          )}
+                          <p className="mt-0.5 text-[10px] text-slate-400">
+                            Updated {formatDateTime(item.lastActivityAt)}
+                          </p>
+                        </div>
+                        <Link to={item.actionUrl}>
+                          <Button size="sm" variant="outline">
+                            {item.actionLabel}
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Button>
+                        </Link>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Quick Actions Banner */}
       <Card>

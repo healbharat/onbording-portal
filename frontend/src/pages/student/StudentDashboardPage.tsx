@@ -6,7 +6,7 @@ import {
   type UserRecord,
 } from '@workdesk/shared';
 import { useQuery } from '@tanstack/react-query';
-import { Bell, Building2, CheckCircle2, Layers, Settings, User } from 'lucide-react';
+import { ArrowRight, Bell, Building2, CheckCircle2, Clock, Layers, Settings, User } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -17,11 +17,26 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { apiRequest } from '@/lib/api';
 import { formatDate, formatDateTime } from '@/lib/utils';
 
+interface StudentNextStep {
+  processCode: string | null;
+  title: string;
+  description: string;
+  dueDate: string | null;
+  actionLabel: string | null;
+  actionUrl: string | null;
+  waitingForAdmin: boolean;
+  waitingReason: string | null;
+  isCompleted: boolean;
+  progressPercentage: number;
+}
+
 interface StudentDashboardData {
   user: UserRecord;
   candidate: CandidateRecord;
   notifications: NotificationRecord[];
   recentActivity: AuditLogRecord[];
+  nextStep?: StudentNextStep;
+  progressPercentage?: number;
 }
 
 export function StudentDashboardPage() {
@@ -72,19 +87,72 @@ export function StudentDashboardPage() {
         }
       />
 
-      {/* Onboarding Status Banner */}
-      {candidate.onboardingStatus === 'AWAITING_ASSIGNMENT' && (
-        <Card className="border-emerald-200 bg-emerald-50/50">
-          <CardContent className="flex items-start gap-3 p-4">
-            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#16A34A]" />
-            <div className="text-xs">
-              <p className="font-semibold text-[#0F172A]">Profile Completed</p>
-              <p className="mt-1 text-[#0F172A]">
-                Your profile has been successfully completed. Our HR team will assign your onboarding tasks shortly. You will receive a notification when your onboarding process begins.
-              </p>
+      {/* Primary "Your Next Step" Card */}
+      {data.nextStep ? (
+        <Card
+          className={
+            data.nextStep.isCompleted
+              ? 'border-emerald-200 bg-emerald-50/50'
+              : data.nextStep.waitingForAdmin
+              ? 'border-amber-200 bg-amber-50/50'
+              : 'border-blue-200 bg-blue-50/40'
+          }
+        >
+          <CardContent className="p-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                {data.nextStep.isCompleted ? (
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#16A34A]" />
+                ) : (
+                  <Clock className="mt-0.5 h-5 w-5 shrink-0 text-[#2563EB]" />
+                )}
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#2563EB]">
+                    Your Next Step · Onboarding Progress {data.nextStep.progressPercentage}%
+                  </p>
+                  <h2 className="mt-1 text-base font-semibold text-[#0F172A]">
+                    {data.nextStep.title}
+                  </h2>
+                  <p className="mt-1 text-xs text-[#475569]">{data.nextStep.description}</p>
+                  {data.nextStep.waitingForAdmin && data.nextStep.waitingReason && (
+                    <p className="mt-2 rounded border border-amber-200 bg-white/80 px-3 py-2 text-xs text-amber-900">
+                      {data.nextStep.waitingReason}
+                    </p>
+                  )}
+                  {data.nextStep.dueDate && (
+                    <p className="mt-1.5 text-[11px] text-[#64748B]">
+                      Target Due Date: {formatDate(data.nextStep.dueDate)}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {data.nextStep.actionUrl && data.nextStep.actionLabel && (
+                <Link to={data.nextStep.actionUrl}>
+                  <Button size="sm" variant="primary">
+                    {data.nextStep.actionLabel}
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </Link>
+              )}
             </div>
+            <ProgressBar value={data.nextStep.progressPercentage} className="mt-4" />
           </CardContent>
         </Card>
+      ) : (
+        candidate.onboardingStatus === 'AWAITING_ASSIGNMENT' && (
+          <Card className="border-emerald-200 bg-emerald-50/50">
+            <CardContent className="flex items-start gap-3 p-4">
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#16A34A]" />
+              <div className="text-xs">
+                <p className="font-semibold text-[#0F172A]">Profile Completed</p>
+                <p className="mt-1 text-[#0F172A]">
+                  Your profile has been successfully completed. Our HR team will assign your onboarding tasks shortly. You will receive a notification when your onboarding process begins.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )
       )}
 
       {/* Summary Cards */}

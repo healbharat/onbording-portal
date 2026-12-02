@@ -16,6 +16,7 @@ import { documentRouter } from './routes/documentRoutes.js';
 import { emailAndReminderRouter } from './routes/emailAndReminderRoutes.js';
 import { exitManagementRouter } from './routes/exitManagementRoutes.js';
 import { offerRouter } from './routes/offerRoutes.js';
+import { onboardingSetupRouter } from './routes/onboardingSetupRoutes.js';
 import { policyRouter } from './routes/policyAndTermsRoutes.js';
 import { qrRouter } from './routes/qrRoutes.js';
 import { recordsVaultRouter } from './routes/recordsVaultRoutes.js';
@@ -81,6 +82,7 @@ export function createApp() {
   app.use('/api/v1/student', studentProfileRouter);
   app.use('/api/v1', workflowRouter);
   app.use('/api/v1', offerRouter);
+  app.use('/api/v1', onboardingSetupRouter);
   app.use('/api/v1', policyRouter);
   app.use('/api/v1', documentRouter);
   app.use('/api/v1', agreementRouter);

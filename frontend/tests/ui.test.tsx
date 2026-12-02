@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProtectedRoute } from '../src/components/auth/RouteGuards';
 import { AuthProvider } from '../src/context/AuthContext';
 import { LoginPage } from '../src/pages/auth/LoginPage';
+import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
 
 const mockAuth = vi.hoisted(() => ({
   currentUser: null as null | { uid: string; email: string; getIdToken: (force?: boolean) => Promise<string> },
@@ -159,5 +160,104 @@ describe('Heal Bharat WorkDesk UI', () => {
       expect(screen.getByText('Student Dashboard')).toBeInTheDocument();
     });
     expect(screen.queryByText('Change Password Step')).not.toBeInTheDocument();
+  });
+
+  it('renders StudentDashboardPage with single primary Your Next Step card', async () => {
+    mockAuth.currentUser = {
+      uid: 'stu-3',
+      email: 'stu3@example.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/student/dashboard')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              user: {
+                uid: 'stu-3',
+                email: 'stu3@example.com',
+                role: 'STUDENT',
+                accountStatus: 'ACTIVE',
+                accountSetupStatus: 'COMPLETED',
+                emailVerified: true,
+                firstLoginCompleted: true,
+                mustChangePassword: false,
+                profileCompleted: true,
+                permissions: [],
+                createdAt: '2026-12-01T00:00:00.000Z',
+                updatedAt: '2026-12-01T00:00:00.000Z',
+              },
+              candidate: {
+                uid: 'stu-3',
+                candidateId: 'HB-CAN-2026-0003',
+                fullName: 'Priya Sharma',
+                profileStatus: 'COMPLETED',
+                profileCompletionPercentage: 100,
+                onboardingStatus: 'IN_PROGRESS',
+                personalInformation: { fullLegalName: 'Priya Sharma' },
+                administrativeInformation: {
+                  departmentName: 'Engineering',
+                  designation: 'Software Intern',
+                  batchName: 'Winter 2026',
+                },
+              },
+              notifications: [],
+              recentActivity: [],
+              progressPercentage: 30,
+              nextStep: {
+                processCode: 'DP04',
+                title: 'DP04: Mandatory Document Upload',
+                description: 'Upload your Passport Photo and Identity Proof.',
+                dueDate: null,
+                actionLabel: 'Upload Required Documents',
+                actionUrl: '/student/documents',
+                waitingForAdmin: false,
+                waitingReason: null,
+                isCompleted: false,
+                progressPercentage: 30,
+              },
+            },
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            user: {
+              uid: 'stu-3',
+              email: 'stu3@example.com',
+              role: 'STUDENT',
+              accountStatus: 'ACTIVE',
+              accountSetupStatus: 'COMPLETED',
+              emailVerified: true,
+              firstLoginCompleted: true,
+              mustChangePassword: false,
+              profileCompleted: true,
+              permissions: [],
+              createdAt: '2026-12-01T00:00:00.000Z',
+              updatedAt: '2026-12-01T00:00:00.000Z',
+            },
+            candidate: null,
+            setupStep: 'COMPLETED',
+          },
+        }),
+      } as Response;
+    });
+
+    renderWithProviders(<StudentDashboardPage />, ['/student/dashboard']);
+
+    await waitFor(() => {
+      expect(screen.getByText('DP04: Mandatory Document Upload')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Upload Required Documents/i })).toBeInTheDocument();
+    expect(screen.getByText(/Onboarding Progress 30%/i)).toBeInTheDocument();
   });
 });

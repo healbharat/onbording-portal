@@ -32,7 +32,12 @@ import { authenticate, requireRole, requireSetupComplete } from '../middleware/a
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { getCompanySettings } from '../services/companySettingsService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  notifyAdmins,
+  sendAdminEventEmailSafe,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
 import {
   generateCompletionAcknowledgementPdfBuffer,
   generateDeclarationPdfBuffer,
@@ -731,6 +736,11 @@ workflowRouter.post(
         actionUrl: '/student/onboarding',
       });
 
+      await sendCandidateEventEmailSafe({
+        candidateUid: uid,
+        eventKey: 'FINAL_ONBOARDING_APPROVAL',
+      });
+
       await recordAuditLog({
         eventType: 'ONBOARDING_APPROVED',
         actorUid: req.auth!.uid,
@@ -1180,6 +1190,23 @@ workflowRouter.post(
         requestId: req.requestId,
         metadata: { declId, sha256 },
       });
+
+      const candName = formatCandidateDisplayName(candidate);
+      await Promise.all([
+        notifyAdmins({
+          type: 'GENERAL',
+          title: 'Final HR Approval Ready (DP10)',
+          message: `${candName} (${candidate.candidateId}) submitted Final Candidate Declaration (DP09) and is awaiting Final HR Approval (DP10).`,
+          actionUrl: `/admin/onboarding/${uid}`,
+        }),
+        sendAdminEventEmailSafe({
+          eventKey: 'ADMIN_FINAL_DECLARATION_SUBMITTED',
+          candidateUid: uid,
+          subject: `Final HR Approval Ready (DP10): ${candName} (${candidate.candidateId})`,
+          html: `<p>${candName} (${candidate.candidateId}) has submitted the Final Candidate Declaration (DP09) and is ready for Final HR Approval (DP10).</p>`,
+          text: `${candName} (${candidate.candidateId}) has submitted the Final Candidate Declaration (DP09) and is ready for Final HR Approval (DP10).`,
+        }),
+      ]);
 
       sendSuccess(res, declaration, 201);
     } catch (err) {

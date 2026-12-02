@@ -2,19 +2,29 @@ import { Router } from 'express';
 import {
   calculateProfileCompletion,
   canTransitionOnboardingStatus,
+  formatCandidateDisplayName,
   resolveAccountSetupStatus,
   studentProfileDraftSchema,
   studentProfileSubmitSchema,
   studentProfileUpdateSchema,
+  type CandidateDocumentRecord,
   type CandidateRecord,
+  type CandidateTaskItem,
+  type OfferLetterData,
   type UserRecord,
+  type WorkflowAssignmentRecord,
 } from '@workdesk/shared';
 import type { z } from 'zod';
 import { adminDb } from '../config/firebase.js';
 import { authenticate, requireRole, requireSetupComplete } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  notifyAdmins,
+  sendAdminEventEmailSafe,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
 import { Errors } from '../utils/errors.js';
 import { sendSuccess } from '../utils/response.js';
 
@@ -211,9 +221,34 @@ studentProfileRouter.post(
         type: 'PROFILE_SUBMITTED',
         title: 'Profile Submitted Successfully',
         message:
-          'Your profile has been successfully completed. Our HR team will assign your onboarding tasks shortly.',
+          'Your profile has been successfully completed. Our HR team will issue your offer letter and onboarding workflow shortly.',
         actionUrl: '/student/dashboard',
       });
+
+      const candDisplayName = formatCandidateDisplayName({
+        ...existing,
+        ...updatedCandidate,
+      } as CandidateRecord);
+
+      await Promise.all([
+        notifyAdmins({
+          type: 'PROFILE_SUBMITTED',
+          title: 'Candidate Profile Submitted',
+          message: `${candDisplayName} (${existing.candidateId}) submitted their profile and is awaiting an Offer Letter.`,
+          actionUrl: '/admin/offer-letters',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: uid,
+          eventKey: 'PROFILE_SUBMISSION_CONFIRMATION',
+        }),
+        sendAdminEventEmailSafe({
+          eventKey: 'ADMIN_PROFILE_SUBMITTED',
+          candidateUid: uid,
+          subject: `Profile Submitted: ${candDisplayName} (${existing.candidateId})`,
+          html: `<p>Candidate <strong>${candDisplayName}</strong> (${existing.candidateId}) has completed their profile and is awaiting an Offer Letter.</p>`,
+          text: `Candidate ${candDisplayName} (${existing.candidateId}) has completed their profile and is awaiting an Offer Letter.`,
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'PROFILE_SUBMITTED',
@@ -329,21 +364,30 @@ studentProfileRouter.patch(
 studentProfileRouter.get('/dashboard', requireSetupComplete, async (req, res, next) => {
   try {
     const { uid, user } = req.auth!;
-    const [candSnap, notificationsSnap, activitySnap] = await Promise.all([
-      adminDb.collection('candidates').doc(uid).get(),
-      adminDb
-        .collection('notifications')
-        .where('recipientUid', '==', uid)
-        .orderBy('createdAt', 'desc')
-        .limit(10)
-        .get(),
-      adminDb
-        .collection('auditLogs')
-        .where('targetUid', '==', uid)
-        .orderBy('timestamp', 'desc')
-        .limit(10)
-        .get(),
-    ]);
+    const [candSnap, notificationsSnap, activitySnap, assignSnap, offersSnap, docsSnap] =
+      await Promise.all([
+        adminDb.collection('candidates').doc(uid).get(),
+        adminDb
+          .collection('notifications')
+          .where('recipientUid', '==', uid)
+          .orderBy('createdAt', 'desc')
+          .limit(10)
+          .get(),
+        adminDb
+          .collection('auditLogs')
+          .where('targetUid', '==', uid)
+          .orderBy('timestamp', 'desc')
+          .limit(10)
+          .get(),
+        adminDb
+          .collection('workflowAssignments')
+          .where('candidateUid', '==', uid)
+          .where('status', '==', 'ACTIVE')
+          .limit(1)
+          .get(),
+        adminDb.collection('offerLetters').where('candidateUid', '==', uid).get(),
+        adminDb.collection('documents').where('candidateUid', '==', uid).get(),
+      ]);
 
     if (!candSnap.exists) throw Errors.notFound('Candidate profile not found');
     const candidate = sanitizeCandidateForStudent(candSnap.data() as CandidateRecord);
@@ -357,6 +401,160 @@ studentProfileRouter.get('/dashboard', requireSetupComplete, async (req, res, ne
     if (candidate.batchId) {
       const bSnap = await adminDb.collection('batches').doc(candidate.batchId).get();
       if (bSnap.exists) batchName = (bSnap.data() as { name: string }).name;
+    }
+
+    const activeAssignment = assignSnap.empty
+      ? null
+      : (assignSnap.docs[0]!.data() as WorkflowAssignmentRecord);
+
+    let tasks: CandidateTaskItem[] = [];
+    if (activeAssignment) {
+      const tasksSnap = await adminDb
+        .collection('candidateTasks')
+        .where('assignmentId', '==', activeAssignment.id)
+        .orderBy('order', 'asc')
+        .get();
+      tasks = tasksSnap.docs.map((d) => d.data() as CandidateTaskItem);
+    }
+
+    const docs = docsSnap.docs.map((d) => d.data() as CandidateDocumentRecord);
+    const rejectedDoc = docs.find(
+      (d) => d.status === 'REJECTED' || d.status === 'REUPLOAD_REQUIRED'
+    );
+    const offers = offersSnap.docs.map((d) => d.data() as OfferLetterData);
+    const activeOffer = offers.find((o) => ['ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status));
+
+    const STEP_ACTION_MAP: Record<
+      string,
+      { route: string | null; actionLabel: string | null; waitingMessage?: string }
+    > = {
+      DP01: { route: '/student/offer-letter', actionLabel: 'Review & Accept Offer Letter' },
+      DP02: { route: '/student/onboarding', actionLabel: 'Review Company Guidelines' },
+      DP03: { route: '/student/onboarding', actionLabel: 'Accept Terms & Conditions' },
+      DP04: { route: '/student/documents', actionLabel: 'Upload Required Documents' },
+      DP05: {
+        route: null,
+        actionLabel: null,
+        waitingMessage:
+          'Your uploaded documents are under HR verification. You will be notified as soon as verification finishes.',
+      },
+      DP06: { route: '/student/agreements', actionLabel: 'Review & Sign NDA' },
+      DP07: { route: '/student/agreements', actionLabel: 'Review & Sign Internship Agreement' },
+      DP08: { route: '/student/onboarding', actionLabel: 'Acknowledge Exit Policy' },
+      DP09: { route: '/student/onboarding', actionLabel: 'Submit Final Candidate Declaration' },
+      DP10: {
+        route: null,
+        actionLabel: null,
+        waitingMessage:
+          'All candidate steps are complete. Your onboarding is currently awaiting Final HR Approval.',
+      },
+    };
+
+    let nextStep: {
+      processCode: string | null;
+      title: string;
+      description: string;
+      dueDate: string | null;
+      actionLabel: string | null;
+      actionUrl: string | null;
+      waitingForAdmin: boolean;
+      waitingReason: string | null;
+      isCompleted: boolean;
+      progressPercentage: number;
+    };
+
+    const progressPercentage =
+      candidate.onboardingStatus === 'COMPLETED' ? 100 : (activeAssignment?.progressPercentage ?? 0);
+
+    if (candidate.onboardingStatus === 'COMPLETED') {
+      nextStep = {
+        processCode: 'DP10',
+        title: 'Onboarding Completed',
+        description: 'Congratulations! HR has approved your onboarding.',
+        dueDate: null,
+        actionLabel: 'View Completion Record',
+        actionUrl: '/student/onboarding',
+        waitingForAdmin: false,
+        waitingReason: null,
+        isCompleted: true,
+        progressPercentage: 100,
+      };
+    } else if (rejectedDoc) {
+      nextStep = {
+        processCode: 'DP04',
+        title: `Action Required: Re-upload ${rejectedDoc.title}`,
+        description:
+          rejectedDoc.rejectionReason ||
+          'HR requested a replacement for one of your uploaded documents.',
+        dueDate: activeAssignment?.dueDate || null,
+        actionLabel: 'Re-upload Document',
+        actionUrl: '/student/documents',
+        waitingForAdmin: false,
+        waitingReason: null,
+        isCompleted: false,
+        progressPercentage,
+      };
+    } else if (!activeAssignment) {
+      nextStep = {
+        processCode: activeOffer ? 'DP01' : null,
+        title: activeOffer ? 'Review Your Internship Offer Letter' : 'Awaiting Offer Letter',
+        description: activeOffer
+          ? `Your offer letter (${activeOffer.offerReferenceNumber}) is ready for review.`
+          : 'Your profile is complete. HR will issue your official Offer Letter and activate your onboarding workflow shortly.',
+        dueDate: activeOffer?.expiryDate || null,
+        actionLabel: activeOffer ? 'Open Offer Letter' : null,
+        actionUrl: activeOffer ? '/student/offer-letter' : null,
+        waitingForAdmin: !activeOffer,
+        waitingReason: activeOffer
+          ? null
+          : 'Waiting for HR administrator to issue your official Offer Letter.',
+        isCompleted: false,
+        progressPercentage,
+      };
+    } else {
+      // Find first unlocked, non-completed task (never expose LOCKED tasks as actionable)
+      const currentTask =
+        tasks.find((t) =>
+          ['ACTION_REQUIRED', 'IN_PROGRESS', 'NOT_STARTED', 'SUBMITTED', 'UNDER_REVIEW'].includes(
+            t.status
+          )
+        ) || null;
+
+      if (!currentTask) {
+        nextStep = {
+          processCode: null,
+          title: 'Onboarding In Review',
+          description: 'Your onboarding tasks are currently being processed by HR.',
+          dueDate: activeAssignment.dueDate || null,
+          actionLabel: 'View Onboarding Timeline',
+          actionUrl: '/student/onboarding',
+          waitingForAdmin: true,
+          waitingReason: 'Waiting for HR administrator review.',
+          isCompleted: false,
+          progressPercentage,
+        };
+      } else {
+        const meta = STEP_ACTION_MAP[currentTask.processCode] || {
+          route: '/student/onboarding',
+          actionLabel: `Open ${currentTask.processCode}`,
+        };
+        const waitingForAdmin = currentTask.responsibleParty === 'ADMIN' || !meta.route;
+        nextStep = {
+          processCode: currentTask.processCode,
+          title: `${currentTask.processCode}: ${currentTask.title}`,
+          description: currentTask.description,
+          dueDate: currentTask.dueDate || activeAssignment.dueDate || null,
+          actionLabel: waitingForAdmin ? null : meta.actionLabel,
+          actionUrl: waitingForAdmin ? null : meta.route,
+          waitingForAdmin,
+          waitingReason: waitingForAdmin
+            ? meta.waitingMessage ||
+              'This stage is owned by your HR administrator. You will be notified once complete.'
+            : null,
+          isCompleted: false,
+          progressPercentage,
+        };
+      }
     }
 
     const notifications = notificationsSnap.docs.map((d) => d.data());
@@ -374,6 +572,8 @@ studentProfileRouter.get('/dashboard', requireSetupComplete, async (req, res, ne
       },
       notifications,
       recentActivity,
+      nextStep,
+      progressPercentage,
     });
   } catch (err) {
     next(err);

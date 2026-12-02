@@ -25,6 +25,7 @@ import {
   Search,
   Settings,
   Shield,
+  ShieldCheck,
   Sliders,
   UserPlus,
   Users,
@@ -61,6 +62,7 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
     label: 'ONBOARDING MANAGEMENT',
     items: [
+      { to: '/admin/onboarding-setup', label: 'Onboarding Setup Center', icon: ShieldCheck },
       { to: '/admin/onboarding', label: 'Onboarding Overview', icon: ClipboardCheck },
       { to: '/admin/offer-letters', label: 'Offer Letters', icon: Award },
       { to: '/admin/onboarding-tasks', label: 'Onboarding Tasks', icon: CheckSquare },

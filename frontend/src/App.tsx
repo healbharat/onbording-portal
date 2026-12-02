@@ -135,6 +135,11 @@ const OnboardingManagementPage = React.lazy(() =>
     default: m.OnboardingManagementPage,
   }))
 );
+const OnboardingSetupCenterPage = React.lazy(() =>
+  import('@/pages/admin/OnboardingSetupCenterPage').then((m) => ({
+    default: m.OnboardingSetupCenterPage,
+  }))
+);
 const OfferLettersPage = React.lazy(() =>
   import('@/pages/admin/OfferLettersPage').then((m) => ({ default: m.OfferLettersPage }))
 );
@@ -271,6 +276,7 @@ export function App() {
                   <Route path="notifications" element={<AdminNotificationsPage />} />
                   <Route path="audit-logs" element={<AuditLogsPage />} />
                   <Route path="company-settings" element={<CompanySettingsPage />} />
+                  <Route path="onboarding-setup" element={<OnboardingSetupCenterPage />} />
                   <Route path="account-settings" element={<AdminAccountSettingsPage />} />
 
                   {/* Phase 2 Admin Modules */}

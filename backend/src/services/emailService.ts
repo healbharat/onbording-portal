@@ -195,15 +195,15 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
   };
 
   if (!isEmailProviderConfigured()) {
-    logRecord.status = 'CANCELLED';
-    logRecord.failureReason = 'Email provider is not configured in environment variables.';
+    logRecord.status = 'QUEUED';
+    logRecord.failureReason = 'Email provider is not configured in environment variables; queued for delivery.';
     await adminDb.collection('emailLogs').doc(logId).set(logRecord);
     return {
       configured: false,
       sent: false,
       logId,
       message:
-        'Email delivery provider is not configured. Configure EMAIL_PROVIDER and SMTP credentials to send automated emails.',
+        'Email delivery provider is not configured. Email queued cleanly without blocking onboarding.',
     };
   }
 

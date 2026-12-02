@@ -2,11 +2,15 @@ import { Router } from 'express';
 import {
   formatCandidateDisplayName,
   type AuditLogRecord,
+  type CandidateDocumentRecord,
   type CandidateRecord,
+  type CandidateTaskItem,
   type DepartmentRecord,
   type BatchRecord,
   type NotificationRecord,
+  type OfferLetterData,
   type UserRecord,
+  type WorkflowAssignmentRecord,
 } from '@workdesk/shared';
 import { adminDb } from '../config/firebase.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
@@ -22,12 +26,26 @@ dashboardAndAuditRouter.get(
   requireRole('ADMIN'),
   async (_req, res, next) => {
     try {
-      const [usersSnap, candidatesSnap, deptsSnap, batchesSnap, logsSnap] = await Promise.all([
+      const [
+        usersSnap,
+        candidatesSnap,
+        deptsSnap,
+        batchesSnap,
+        logsSnap,
+        assignSnap,
+        tasksSnap,
+        offersSnap,
+        docsSnap,
+      ] = await Promise.all([
         adminDb.collection('users').where('role', '==', 'STUDENT').get(),
         adminDb.collection('candidates').get(),
         adminDb.collection('departments').get(),
         adminDb.collection('batches').get(),
         adminDb.collection('auditLogs').orderBy('timestamp', 'desc').limit(15).get(),
+        adminDb.collection('workflowAssignments').where('status', '==', 'ACTIVE').get(),
+        adminDb.collection('candidateTasks').get(),
+        adminDb.collection('offerLetters').get(),
+        adminDb.collection('documents').get(),
       ]);
 
       const users = usersSnap.docs.map((d) => d.data() as UserRecord);
@@ -123,6 +141,190 @@ dashboardAndAuditRouter.get(
 
       const recentActivity = logsSnap.docs.map((d) => d.data() as AuditLogRecord);
 
+      const assignments = assignSnap.docs.map((d) => d.data() as WorkflowAssignmentRecord);
+      const assignByUid = new Map(assignments.map((a) => [a.candidateUid, a]));
+      const allTasks = tasksSnap.docs.map((d) => d.data() as CandidateTaskItem);
+      const offers = offersSnap.docs.map((d) => d.data() as OfferLetterData);
+      const docs = docsSnap.docs.map((d) => d.data() as CandidateDocumentRecord);
+
+      const tasksByUid = new Map<string, CandidateTaskItem[]>();
+      for (const t of allTasks) {
+        const a = assignByUid.get(t.candidateUid);
+        if (a && t.assignmentId !== a.id) continue;
+        const list = tasksByUid.get(t.candidateUid) || [];
+        list.push(t);
+        tasksByUid.set(t.candidateUid, list);
+      }
+      for (const list of tasksByUid.values()) {
+        list.sort((a, b) => a.order - b.order);
+      }
+
+      const buildQueueItem = (
+        c: CandidateRecord,
+        overrides: {
+          currentProcessCode?: string | null;
+          currentTaskTitle?: string;
+          responsibleRole: 'ADMIN' | 'STUDENT' | 'COMPLETED';
+          nextRequiredAction: string;
+          blocker?: string | null;
+          actionLabel: string;
+          actionUrl: string;
+        }
+      ) => {
+        const a = assignByUid.get(c.uid);
+        return {
+          uid: c.uid,
+          candidateId: c.candidateId,
+          displayName: formatCandidateDisplayName(c),
+          currentProcessCode: overrides.currentProcessCode ?? a?.currentProcessCode ?? null,
+          currentTaskTitle: overrides.currentTaskTitle || 'Onboarding',
+          responsibleRole: overrides.responsibleRole,
+          nextRequiredAction: overrides.nextRequiredAction,
+          blocker: overrides.blocker || null,
+          lastActivityAt: c.updatedAt,
+          actionLabel: overrides.actionLabel,
+          actionUrl: overrides.actionUrl,
+        };
+      };
+
+      const activeOfferByUid = new Map<string, OfferLetterData>();
+      for (const o of offers) {
+        if (['ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status)) {
+          activeOfferByUid.set(o.candidateUid, o);
+        }
+      }
+
+      const profilesAwaitingOffer = candidates
+        .filter(
+          (c) =>
+            c.profileStatus === 'COMPLETED' &&
+            !['COMPLETED', 'DECLINED', 'WITHDRAWN'].includes(c.onboardingStatus) &&
+            !activeOfferByUid.has(c.uid)
+        )
+        .map((c) =>
+          buildQueueItem(c, {
+            currentProcessCode: 'DP01',
+            currentTaskTitle: 'Offer Letter Creation & Issue',
+            responsibleRole: 'ADMIN',
+            nextRequiredAction: 'Generate & Issue Offer Letter',
+            actionLabel: 'Issue Offer',
+            actionUrl: `/admin/offer-letters?candidateUid=${c.uid}`,
+          })
+        );
+
+      const offersAwaitingAcceptance = candidates
+        .filter((c) => {
+          const o = activeOfferByUid.get(c.uid);
+          return o && (o.status === 'ISSUED' || o.status === 'VIEWED');
+        })
+        .map((c) => {
+          const o = activeOfferByUid.get(c.uid)!;
+          return buildQueueItem(c, {
+            currentProcessCode: 'DP01',
+            currentTaskTitle: 'Offer Letter Review & Acceptance',
+            responsibleRole: 'STUDENT',
+            nextRequiredAction: `Student to review & accept Offer (${o.offerReferenceNumber})`,
+            actionLabel: 'View Offer',
+            actionUrl: `/admin/offer-letters`,
+          });
+        });
+
+      const docsPendingByUid = new Map<string, CandidateDocumentRecord[]>();
+      const docsRejectedByUid = new Map<string, CandidateDocumentRecord[]>();
+      for (const d of docs) {
+        if (d.status === 'UPLOADED' || d.status === 'UNDER_REVIEW') {
+          const list = docsPendingByUid.get(d.candidateUid) || [];
+          list.push(d);
+          docsPendingByUid.set(d.candidateUid, list);
+        } else if (d.status === 'REJECTED' || d.status === 'REUPLOAD_REQUIRED') {
+          const list = docsRejectedByUid.get(d.candidateUid) || [];
+          list.push(d);
+          docsRejectedByUid.set(d.candidateUid, list);
+        }
+      }
+
+      const documentsAwaitingVerification = candidates
+        .filter((c) => (docsPendingByUid.get(c.uid)?.length || 0) > 0)
+        .map((c) => {
+          const pending = docsPendingByUid.get(c.uid)!;
+          return buildQueueItem(c, {
+            currentProcessCode: 'DP05',
+            currentTaskTitle: 'Document Verification',
+            responsibleRole: 'ADMIN',
+            nextRequiredAction: `Verify ${pending.length} uploaded document(s)`,
+            actionLabel: 'Verify Documents',
+            actionUrl: `/admin/documents?candidateUid=${c.uid}`,
+          });
+        });
+
+      const finalHrApprovalPending = candidates
+        .filter((c) => {
+          if (c.onboardingStatus === 'COMPLETED') return false;
+          const tasks = tasksByUid.get(c.uid) || [];
+          const dp10 = tasks.find((t) => t.processCode === 'DP10');
+          return dp10 && ['NOT_STARTED', 'IN_PROGRESS', 'UNDER_REVIEW'].includes(dp10.status);
+        })
+        .map((c) =>
+          buildQueueItem(c, {
+            currentProcessCode: 'DP10',
+            currentTaskTitle: 'Final HR Onboarding Approval',
+            responsibleRole: 'ADMIN',
+            nextRequiredAction: 'Review checklist and grant Final HR Approval (DP10)',
+            actionLabel: 'Grant Final Approval',
+            actionUrl: `/admin/onboarding/${c.uid}`,
+          })
+        );
+
+      const studentsRequiringAction = candidates
+        .filter((c) => {
+          if (['COMPLETED', 'DECLINED', 'WITHDRAWN'].includes(c.onboardingStatus)) return false;
+          const tasks = tasksByUid.get(c.uid) || [];
+          const activeStudentTask = tasks.find(
+            (t) =>
+              t.responsibleParty === 'STUDENT' &&
+              ['NOT_STARTED', 'IN_PROGRESS', 'ACTION_REQUIRED'].includes(t.status)
+          );
+          return Boolean(activeStudentTask) || (docsRejectedByUid.get(c.uid)?.length || 0) > 0;
+        })
+        .map((c) => {
+          const tasks = tasksByUid.get(c.uid) || [];
+          const activeStudentTask = tasks.find(
+            (t) =>
+              t.responsibleParty === 'STUDENT' &&
+              ['NOT_STARTED', 'IN_PROGRESS', 'ACTION_REQUIRED'].includes(t.status)
+          );
+          const rejectedDocs = docsRejectedByUid.get(c.uid) || [];
+          const blocker =
+            rejectedDocs.length > 0
+              ? `Rejected document(s): ${rejectedDocs.map((d) => d.title).join(', ')}`
+              : activeStudentTask?.adminRemarks || null;
+          return buildQueueItem(c, {
+            currentProcessCode: activeStudentTask?.processCode || 'DP04',
+            currentTaskTitle: activeStudentTask?.title || 'Document Re-upload Required',
+            responsibleRole: 'STUDENT',
+            nextRequiredAction:
+              rejectedDocs.length > 0
+                ? 'Student must re-upload rejected document(s)'
+                : `Student to complete ${activeStudentTask?.processCode || 'task'}`,
+            blocker,
+            actionLabel: 'Open Candidate',
+            actionUrl: `/admin/onboarding/${c.uid}`,
+          });
+        });
+
+      const completedOnboarding = candidates
+        .filter((c) => c.onboardingStatus === 'COMPLETED')
+        .map((c) =>
+          buildQueueItem(c, {
+            currentProcessCode: 'DP10',
+            currentTaskTitle: 'Onboarding Completed',
+            responsibleRole: 'COMPLETED',
+            nextRequiredAction: 'Onboarding approved and finalized',
+            actionLabel: 'View Record',
+            actionUrl: `/admin/onboarding/${c.uid}`,
+          })
+        );
+
       sendSuccess(res, {
         stats,
         registrationTrends,
@@ -130,6 +332,14 @@ dashboardAndAuditRouter.get(
         batchDistribution,
         recentRegistrations,
         recentActivity,
+        actionQueues: {
+          profilesAwaitingOffer,
+          offersAwaitingAcceptance,
+          documentsAwaitingVerification,
+          studentsRequiringAction,
+          finalHrApprovalPending,
+          completedOnboarding,
+        },
       });
     } catch (err) {
       next(err);

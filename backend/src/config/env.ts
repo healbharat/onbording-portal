@@ -34,7 +34,7 @@ export const env = {
   smtpSecure: process.env.SMTP_SECURE === 'true',
   smtpUser: process.env.SMTP_USER || '',
   smtpPass: process.env.SMTP_PASS || '',
-  emailFrom: process.env.EMAIL_FROM || '',
+  emailFrom: process.env.EMAIL_FROM || 'support.healbharat@gmail.com',
   emailFromName: process.env.EMAIL_FROM_NAME || 'Heal Bharat WorkDesk',
   emailWebhookSecret: process.env.EMAIL_WEBHOOK_SECRET || '',
 

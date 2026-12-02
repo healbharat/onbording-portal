@@ -18,7 +18,12 @@ import { adminDb } from '../config/firebase.js';
 import { authenticate, requireRole, requireSetupComplete } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  notifyAdmins,
+  sendAdminEventEmailSafe,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
 import {
   assertStorageConfigured,
   detectMimeTypeFromMagicBytes,
@@ -72,7 +77,7 @@ function isAllowedScanStatus(status: CandidateDocumentRecord['scanStatus']): boo
   return status === 'CLEAN' || status === 'IMAGE_SANITIZED';
 }
 
-async function ensureDefaultRequirements(actorUid = 'SYSTEM'): Promise<DocumentRequirementRecord[]> {
+export async function ensureDefaultRequirements(actorUid = 'SYSTEM'): Promise<DocumentRequirementRecord[]> {
   const snap = await adminDb.collection('documentRequirements').get();
   const now = new Date().toISOString();
 
@@ -471,6 +476,20 @@ documentRouter.post(
           actorRole: 'ADMIN',
           requestId: req.requestId,
         }).catch(() => null);
+
+        await sendCandidateEventEmailSafe({
+          candidateUid: doc.candidateUid,
+          eventKey: 'DOCUMENT_VERIFICATION_COMPLETED',
+        });
+      } else if (decision === 'REJECTED' || decision === 'REUPLOAD_REQUIRED') {
+        await sendCandidateEventEmailSafe({
+          candidateUid: doc.candidateUid,
+          eventKey: 'DOCUMENT_REJECTED',
+          variables: {
+            taskName: doc.title,
+            rejectionReason: remarks,
+          },
+        });
       }
 
       const updated = await docRef.get();
@@ -778,6 +797,27 @@ documentRouter.post(
         actorRole: 'STUDENT',
         requestId: req.requestId,
       });
+
+      const candName = formatCandidateDisplayName(candidate);
+      await Promise.all([
+        notifyAdmins({
+          type: 'GENERAL',
+          title: 'Documents Submitted for Verification',
+          message: `${candName} (${candidate.candidateId}) submitted mandatory documents (DP04) for HR verification.`,
+          actionUrl: '/admin/documents',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: uid,
+          eventKey: 'DOCUMENT_UPLOAD_CONFIRMATION',
+        }),
+        sendAdminEventEmailSafe({
+          eventKey: 'ADMIN_DOCUMENTS_SUBMITTED',
+          candidateUid: uid,
+          subject: `Documents Submitted for Verification: ${candName} (${candidate.candidateId})`,
+          html: `<p>${candName} (${candidate.candidateId}) has submitted all mandatory documents (DP04) and is awaiting HR verification (DP05).</p>`,
+          text: `${candName} (${candidate.candidateId}) has submitted all mandatory documents (DP04) and is awaiting HR verification (DP05).`,
+        }),
+      ]);
 
       sendSuccess(res, { submitted: true, task });
     } catch (err) {
