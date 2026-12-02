@@ -7,7 +7,7 @@ import {
   type EmailTemplateEvent,
   type EmailTemplateRecord,
 } from '@workdesk/shared';
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions, type TransportOptions } from 'nodemailer';
 import { env, isEmailProviderConfigured } from '../config/env.js';
 import { adminDb } from '../config/firebase.js';
 
@@ -290,11 +290,16 @@ export function wrapBrandedEmailHtml(params: {
 </html>`;
 }
 
-function createTransporter() {
+function createTransporter(overrides?: { port?: number; secure?: boolean }) {
+  const port = overrides?.port ?? env.smtpPort;
+  const secure = overrides?.secure ?? env.smtpSecure;
   return nodemailer.createTransport({
     host: env.smtpHost,
-    port: env.smtpPort,
-    secure: env.smtpSecure,
+    port,
+    secure,
+    ...(secure ? {} : { requireTLS: true }),
+    // Force IPv4 so cloud containers without IPv6 egress don't time out on smtp.gmail.com
+    family: 4,
     connectionTimeout: 8000,
     greetingTimeout: 8000,
     socketTimeout: 10000,
@@ -302,7 +307,33 @@ function createTransporter() {
       user: env.smtpUser,
       pass: env.smtpPass,
     },
-  });
+  } as TransportOptions);
+}
+
+async function sendViaSmtpWithFallback(mailOptions: SendMailOptions) {
+  try {
+    const primary = createTransporter();
+    return await primary.sendMail(mailOptions);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isTimeoutOrConn = /timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH/i.test(msg);
+    // If Gmail port 465 timed out, automatically retry STARTTLS on port 587 (IPv4)
+    if (isTimeoutOrConn && env.emailProvider === 'GMAIL' && env.smtpPort === 465) {
+      try {
+        const fallback = createTransporter({ port: 587, secure: false });
+        return await fallback.sendMail(mailOptions);
+      } catch (err2) {
+        const msg2 = err2 instanceof Error ? err2.message : String(err2);
+        if (/timeout|ETIMEDOUT/i.test(msg2)) {
+          throw new Error(
+            'SMTP connection timed out on ports 465 and 587. Render Free instances block outbound SMTP ports; use an HTTPS email API or upgrade Render.'
+          );
+        }
+        throw err2;
+      }
+    }
+    throw err;
+  }
 }
 
 export async function ensureDefaultEmailTemplates(actorUid = 'SYSTEM'): Promise<EmailTemplateRecord[]> {
@@ -482,8 +513,7 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
   }
 
   try {
-    const transporter = createTransporter();
-    const info = await transporter.sendMail({
+    const info = await sendViaSmtpWithFallback({
       from: `"${env.emailFromName}" <${env.emailFrom}>`,
       replyTo: 'support.careerpluse@gmail.com',
       to: recipient,
@@ -567,8 +597,7 @@ export async function retryEmailLogById(logId: string): Promise<EmailSendResult>
   const nextRetryCount = (log.retryCount || 0) + 1;
 
   try {
-    const transporter = createTransporter();
-    const info = await transporter.sendMail({
+    const info = await sendViaSmtpWithFallback({
       from: `"${env.emailFromName}" <${env.emailFrom}>`,
       replyTo: 'support.careerpluse@gmail.com',
       to: log.recipientEmail,
