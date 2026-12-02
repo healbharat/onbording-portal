@@ -126,6 +126,10 @@ export const adminAuth = admin.auth(firebaseApp);
 export const adminDb = admin.firestore(firebaseApp);
 export const FieldValue = admin.firestore.FieldValue;
 
+if (!diagnostics.emulatorMode && typeof adminDb.settings === 'function') {
+  adminDb.settings({ preferRest: true });
+}
+
 export function getFirebaseDiagnostics(): FirebaseDiagnostics {
   return diagnostics;
 }
