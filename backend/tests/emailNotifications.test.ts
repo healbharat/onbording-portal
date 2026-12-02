@@ -471,4 +471,28 @@ describe('Transactional Email System, Gmail SMTP, Outbox Retry & Security', () =
     expect(failCreate.body.data.invitation.emailSent).toBe(false);
     expect(failCreate.body.data.invitation.status).toBe('FAILED');
   });
+
+  it('dispatches emails via HTTPS port 443 when configured for GMAIL_WEBHOOK or BREVO_API (bypassing blocked SMTP ports on Render Free)', async () => {
+    env.emailProvider = 'GMAIL_WEBHOOK';
+    env.gmailWebhookUrl = 'https://script.google.com/macros/s/test-bridge/exec';
+    env.gmailWebhookSecret = 'bridge-secret';
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, messageId: 'gmail_https_123' }),
+    } as Response);
+
+    const res = await sendEmail({
+      to: 'student@example.com',
+      subject: 'Test HTTPS Bridge',
+      html: '<p>Hello</p>',
+      text: 'Hello',
+    });
+
+    expect(res.sent).toBe(true);
+    expect(res.providerReference).toBe('gmail_https_123');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    fetchSpy.mockRestore();
+  });
 });

@@ -54,6 +54,10 @@ export const env = {
   emailFrom: process.env.EMAIL_FROM || 'support.careerpluse@gmail.com',
   emailFromName: process.env.EMAIL_FROM_NAME || 'Heal Bharat WorkDesk',
   emailWebhookSecret: process.env.EMAIL_WEBHOOK_SECRET || '',
+  brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  gmailWebhookUrl: (process.env.GMAIL_WEBHOOK_URL || '').trim(),
+  gmailWebhookSecret: (process.env.GMAIL_WEBHOOK_SECRET || '').trim(),
 
   // Malware Scanner Configuration (e.g., private ClamAV HTTP/TCP bridge)
   malwareScannerUrl: (process.env.MALWARE_SCANNER_URL || '').trim(),
@@ -65,9 +69,12 @@ export const env = {
 };
 
 export function isEmailProviderConfigured(): boolean {
+  if (env.emailProvider === 'NONE') return false;
+  if (env.emailProvider === 'BREVO_API') return Boolean(env.brevoApiKey && env.emailFrom);
+  if (env.emailProvider === 'RESEND') return Boolean(env.resendApiKey && env.emailFrom);
+  if (env.emailProvider === 'GMAIL_WEBHOOK') return Boolean(env.gmailWebhookUrl && env.emailFrom);
   return Boolean(
-    env.emailProvider !== 'NONE' &&
-      env.smtpHost &&
+    env.smtpHost &&
       env.smtpUser &&
       env.smtpPass &&
       env.emailFrom
@@ -75,16 +82,19 @@ export function isEmailProviderConfigured(): boolean {
 }
 
 export function getSafeEmailConfigStatus() {
+  const isHttps = ['BREVO_API', 'RESEND', 'GMAIL_WEBHOOK'].includes(env.emailProvider);
   return {
     configured: isEmailProviderConfigured(),
     provider: env.emailProvider,
-    host: env.smtpHost || 'Not configured',
-    port: env.smtpPort,
-    secure: env.smtpSecure,
+    host: isHttps ? 'HTTPS API (Port 443)' : env.smtpHost || 'Not configured',
+    port: isHttps ? 443 : env.smtpPort,
+    secure: isHttps ? true : env.smtpSecure,
     fromEmail: env.emailFrom,
     fromName: env.emailFromName,
-    hasUser: Boolean(env.smtpUser),
-    hasPass: Boolean(env.smtpPass),
+    hasUser: isHttps ? true : Boolean(env.smtpUser),
+    hasPass: isHttps
+      ? Boolean(env.brevoApiKey || env.resendApiKey || env.gmailWebhookUrl)
+      : Boolean(env.smtpPass),
   };
 }
 

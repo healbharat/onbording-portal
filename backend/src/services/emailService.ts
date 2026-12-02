@@ -310,7 +310,104 @@ function createTransporter(overrides?: { port?: number; secure?: boolean }) {
   } as TransportOptions);
 }
 
+async function sendViaHttpsEmailProvider(params: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ messageId?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    if (env.emailProvider === 'BREVO_API') {
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'api-key': env.brevoApiKey,
+        },
+        body: JSON.stringify({
+          sender: { name: env.emailFromName, email: env.emailFrom },
+          to: [{ email: params.to }],
+          replyTo: { email: env.emailFrom },
+          subject: params.subject,
+          htmlContent: params.html,
+          textContent: params.text,
+        }),
+        signal: controller.signal,
+      });
+      const data = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+      if (!resp.ok) {
+        throw new Error(data.message || `Brevo API error (${resp.status})`);
+      }
+      return { messageId: data.messageId || `brevo_${Date.now()}` };
+    }
+
+    if (env.emailProvider === 'RESEND') {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.resendApiKey}`,
+        },
+        body: JSON.stringify({
+          from: `${env.emailFromName} <${env.emailFrom}>`,
+          to: [params.to],
+          reply_to: env.emailFrom,
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+        signal: controller.signal,
+      });
+      const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
+      if (!resp.ok) {
+        throw new Error(data.message || `Resend API error (${resp.status})`);
+      }
+      return { messageId: data.id || `resend_${Date.now()}` };
+    }
+
+    // GMAIL_WEBHOOK (Google Apps Script Web App deployed under support.careerpluse@gmail.com)
+    const resp = await fetch(env.gmailWebhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(env.gmailWebhookSecret ? { 'x-webhook-secret': env.gmailWebhookSecret } : {}),
+      },
+      body: JSON.stringify({
+        secret: env.gmailWebhookSecret || undefined,
+        to: params.to,
+        subject: params.subject,
+        htmlBody: params.html,
+        textBody: params.text,
+        fromName: env.emailFromName,
+        replyTo: env.emailFrom,
+      }),
+      signal: controller.signal,
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      messageId?: string;
+      error?: string;
+    };
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || `Gmail HTTPS bridge error (${resp.status})`);
+    }
+    return { messageId: data.messageId || `gmail_https_${Date.now()}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sendViaSmtpWithFallback(mailOptions: SendMailOptions) {
+  if (['BREVO_API', 'RESEND', 'GMAIL_WEBHOOK'].includes(env.emailProvider)) {
+    return sendViaHttpsEmailProvider({
+      to: String(mailOptions.to || ''),
+      subject: String(mailOptions.subject || ''),
+      html: String(mailOptions.html || ''),
+      text: String(mailOptions.text || ''),
+    });
+  }
   try {
     const primary = createTransporter();
     return await primary.sendMail(mailOptions);
