@@ -747,6 +747,21 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
       .attach('file', Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]), 'malicious.pdf');
     expect(fakeExe.status).toBe(400);
 
+    // 1b. Reject EICAR antivirus test signature inside a PDF and record audit log
+    const eicarPdf = Buffer.from(
+      '%PDF-1.4\nX5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n%%EOF'
+    );
+    const eicarRes = await request(app)
+      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', eicarPdf, 'eicar.pdf');
+    expect(eicarRes.status).toBe(400);
+    expect(String(eicarRes.body.error.message)).toMatch(/EICAR|Security scan failed/i);
+    const scanLogs = Array.from(store.auditLogs.values()).filter(
+      (l) => l.eventType === 'DOCUMENT_SCAN_FAILED'
+    );
+    expect(scanLogs.length).toBeGreaterThanOrEqual(1);
+
     // 2. Reject oversized file (> 5 MB)
     const oversizedBuf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(5 * 1024 * 1024 + 64, 0x20)]);
     const tooLarge = await request(app)
@@ -809,5 +824,29 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
       .send({ decision: 'VERIFIED', remarks: 'Clear PDF verified' });
     expect(adminVerify.status).toBe(200);
     expect(adminVerify.body.data.status).toBe('VERIFIED');
+  });
+
+  it('Fails closed in production when MALWARE_SCANNER_URL is not configured', async () => {
+    const { env } = await import('../src/config/env.js');
+    const { scanFileBuffer } = await import('../src/services/storageService.js');
+
+    const prevProd = env.isProduction;
+    const prevScanner = env.malwareScannerUrl;
+    const prevAllowBuiltin = env.allowBuiltinScannerOnly;
+    try {
+      env.isProduction = true;
+      env.malwareScannerUrl = '';
+      env.allowBuiltinScannerOnly = false;
+
+      const cleanPdf = Buffer.from('%PDF-1.4\n%%EOF');
+      const result = await scanFileBuffer(cleanPdf);
+      expect(result.clean).toBe(false);
+      expect(result.scanner).toBe('unconfigured');
+      expect(result.reason).toMatch(/fail-closed/i);
+    } finally {
+      env.isProduction = prevProd;
+      env.malwareScannerUrl = prevScanner;
+      env.allowBuiltinScannerOnly = prevAllowBuiltin;
+    }
   });
 });

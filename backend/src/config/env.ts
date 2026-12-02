@@ -39,7 +39,8 @@ export const env = {
   emailWebhookSecret: process.env.EMAIL_WEBHOOK_SECRET || '',
 
   // Malware Scanner Configuration (e.g., private ClamAV HTTP/TCP bridge)
-  malwareScannerUrl: process.env.MALWARE_SCANNER_URL || '',
+  malwareScannerUrl: (process.env.MALWARE_SCANNER_URL || '').trim(),
+  malwareScannerSecret: (process.env.MALWARE_SCANNER_SECRET || '').trim(),
   allowBuiltinScannerOnly: process.env.ALLOW_BUILTIN_SCANNER_ONLY === 'true',
 
   // Cloud Scheduler / Cron authentication secret

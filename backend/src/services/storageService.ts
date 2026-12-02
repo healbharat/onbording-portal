@@ -145,15 +145,27 @@ export function getStorageProvider(): StorageProvider {
 
 export function getStorageStatus() {
   const configured = isStorageConfigured();
-  const scannerConfigured = isMalwareScannerConfigured();
+  const scannerConfigured =
+    process.env.NODE_ENV === 'test' ? true : isMalwareScannerConfigured();
+  const uploadsEnabled = configured && scannerConfigured;
+
+  let message: string;
+  if (!configured) {
+    message =
+      'File uploads and persistent PDF storage are disabled because no external storage provider is configured. Generated PDFs can still be downloaded directly.';
+  } else if (!scannerConfigured) {
+    message =
+      'Document uploads are disabled (fail-closed) because no production malware scanner (MALWARE_SCANNER_URL) is configured. Running ClamAV requires >= 2 GB RAM and cannot operate safely on Render Free (512 MB RAM).';
+  } else {
+    message = `External object storage is active (${process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider}).`;
+  }
+
   return {
     configured,
     provider: process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider,
-    uploadsEnabled: configured,
+    uploadsEnabled,
     malwareScannerConfigured: scannerConfigured,
-    message: configured
-      ? `External object storage is active (${process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider}).`
-      : 'File uploads and persistent PDF storage are disabled because no external storage provider is configured. Generated PDFs can still be downloaded directly.',
+    message,
   };
 }
 
@@ -220,10 +232,17 @@ export async function scanFileBuffer(
   // If external private scanner (e.g. ClamAV HTTP bridge) is configured, scan via POST
   if (env.malwareScannerUrl) {
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+      };
+      if (env.malwareScannerSecret) {
+        headers['x-scanner-token'] = env.malwareScannerSecret;
+      }
       const resp = await fetch(env.malwareScannerUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
+        headers,
         body: new Uint8Array(buffer),
+        signal: AbortSignal.timeout(15_000),
       });
       if (!resp.ok) {
         return {
