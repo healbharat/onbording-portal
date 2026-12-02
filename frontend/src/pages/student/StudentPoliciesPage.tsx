@@ -1,7 +1,7 @@
 import * as React from 'react';
-import type { PolicyAcceptanceRecord, PolicyRecord } from '@workdesk/shared';
+import type { CandidateTaskItem, PolicyAcceptanceRecord, PolicyRecord } from '@workdesk/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, FileText } from 'lucide-react';
+import { CheckCircle2, ExternalLink, FileText, Lock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -30,6 +30,27 @@ export function StudentPoliciesPage() {
         }>('/student/policies')
       ).data,
   });
+
+  const { data: onboardingData } = useQuery({
+    queryKey: ['student-onboarding'],
+    queryFn: async () =>
+      (await apiRequest<{ tasks: CandidateTaskItem[] }>('/student/onboarding')).data,
+  });
+
+  const taskByCode = React.useMemo(() => {
+    const map = new Map<string, CandidateTaskItem>();
+    for (const t of onboardingData?.tasks || []) {
+      map.set(t.processCode, t);
+    }
+    return map;
+  }, [onboardingData]);
+
+  const policyProcessCode = (category: PolicyRecord['category']): string | null => {
+    if (category === 'INTERNSHIP_GUIDELINES') return 'DP02';
+    if (category === 'TERMS_AND_CONDITIONS') return 'DP03';
+    if (category === 'EXIT_POLICY') return 'DP08';
+    return null;
+  };
 
   const handleAcknowledge = async (policy: PolicyRecord) => {
     setErrorMsg(null);
@@ -112,6 +133,9 @@ export function StudentPoliciesPage() {
             const accepted = acceptances.find(
               (a) => a.policyId === p.id && a.policyVersion === p.currentVersion
             );
+            const procCode = policyProcessCode(p.category);
+            const task = procCode ? taskByCode.get(procCode) : undefined;
+            const isLocked = task?.status === 'LOCKED';
             const checkedClauses = selectedClauses[p.id] || [];
             const allClausesChecked =
               p.clauses.length === 0 || p.clauses.every((c) => checkedClauses.includes(c));
@@ -124,6 +148,7 @@ export function StudentPoliciesPage() {
                     <Badge variant="navy">v{p.currentVersion}</Badge>
                     <Badge variant="info">{p.category.replace(/_/g, ' ')}</Badge>
                     {accepted && <Badge variant="success">Acknowledged</Badge>}
+                    {!accepted && isLocked && <Badge variant="default">Locked ({procCode})</Badge>}
                   </div>
                   <span className="text-xs text-[#64748B]">
                     Effective: {formatDate(p.effectiveDate)}
@@ -153,6 +178,23 @@ export function StudentPoliciesPage() {
                         Acknowledged v{accepted.policyVersion} on{' '}
                         {formatDateTime(accepted.acceptedAt)}
                       </span>
+                    </div>
+                  ) : isLocked ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-[#475569]">
+                      <div className="flex items-center gap-2">
+                        <Lock className="h-4 w-4 shrink-0 text-[#64748B]" />
+                        <span>
+                          <strong>{procCode} is currently locked.</strong> Complete prerequisite
+                          onboarding stages ({task?.dependsOn?.join(', ') || 'previous steps'})
+                          before acknowledging this policy.
+                        </span>
+                      </div>
+                      <Link
+                        to="/student/onboarding"
+                        className="font-medium text-[#2563EB] hover:underline"
+                      >
+                        Go to My Onboarding →
+                      </Link>
                     </div>
                   ) : (
                     <div className="space-y-3 border-t border-[#E2E8F0] pt-3">
