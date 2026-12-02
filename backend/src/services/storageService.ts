@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { env, isStorageConfigured } from '../config/env.js';
+import { env, isMalwareScannerConfigured, isStorageConfigured } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 
 export class StorageNotConfiguredError extends AppError {
@@ -145,13 +145,15 @@ export function getStorageProvider(): StorageProvider {
 
 export function getStorageStatus() {
   const configured = isStorageConfigured();
+  const scannerConfigured = isMalwareScannerConfigured();
   return {
     configured,
     provider: process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider,
     uploadsEnabled: configured,
+    malwareScannerConfigured: scannerConfigured,
     message: configured
       ? `External object storage is active (${process.env.NODE_ENV === 'test' ? 'test-memory' : env.storageProvider}).`
-      : 'File uploads and persistent PDF storage are disabled because no external storage provider is configured (Firebase Spark Free Plan mode). Generated PDFs can still be downloaded directly.',
+      : 'File uploads and persistent PDF storage are disabled because no external storage provider is configured. Generated PDFs can still be downloaded directly.',
   };
 }
 

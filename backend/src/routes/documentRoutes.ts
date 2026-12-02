@@ -34,7 +34,7 @@ import { sendSuccess } from '../utils/response.js';
 export const documentRouter = Router();
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 }, // Hard cap 20MB; requirement-specific cap checked below
+  limits: { fileSize: DEFAULT_MAX_FILE_SIZE_BYTES }, // Strict 5 MB cap
 });
 
 const DEFAULT_REQUIREMENTS = [
@@ -307,6 +307,15 @@ documentRouter.post(
       const docSnap = await docRef.get();
       if (!docSnap.exists) throw Errors.notFound('Document not found');
       const doc = docSnap.data() as CandidateDocumentRecord;
+
+      if (decision === 'VERIFIED') {
+        if (!doc.latestStoragePath) {
+          throw Errors.badRequest('Cannot verify a document without an uploaded file. Use WAIVED if waiving this requirement.');
+        }
+        if (doc.scanStatus !== 'CLEAN') {
+          throw Errors.forbidden('Document cannot be verified until security and malware checks pass.');
+        }
+      }
 
       const now = new Date().toISOString();
       const verifId = crypto.randomUUID();
@@ -608,6 +617,9 @@ documentRouter.get(
       const doc = docSnap.data() as CandidateDocumentRecord;
       if (doc.candidateUid !== uid) {
         throw Errors.forbidden('You can only download your own documents.');
+      }
+      if (doc.scanStatus !== 'CLEAN') {
+        throw Errors.forbidden('Document is quarantined or failed malware scan.');
       }
       if (!doc.latestStoragePath) throw Errors.notFound('No uploaded file found');
 

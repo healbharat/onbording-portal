@@ -16,6 +16,10 @@ const store = {
   accountInvitations: new Map<string, Record<string, unknown>>(),
   candidateCounters: new Map<string, Record<string, unknown>>(),
   systemSettings: new Map<string, Record<string, unknown>>(),
+  documentRequirements: new Map<string, Record<string, unknown>>(),
+  documents: new Map<string, Record<string, unknown>>(),
+  documentVersions: new Map<string, Record<string, unknown>>(),
+  documentVerifications: new Map<string, Record<string, unknown>>(),
 };
 
 const authUsers = new Map<
@@ -700,5 +704,110 @@ describe('Heal Bharat WorkDesk Backend API (Phase 1)', () => {
       expect(p.getSize().width).toBeCloseTo(595.5, 0);
       expect(p.getSize().height).toBeCloseTo(842.25, 0);
     }
+  });
+
+  it('Enforces private cross-user access denial between two students, 5MB/MIME/malware checks, versioning, and admin verification', async () => {
+    const adminAuthHeader = seedAdmin();
+
+    const makeReadyStudent = async (email: string) => {
+      const created = await request(app)
+        .post('/api/v1/admin/candidates')
+        .set('Authorization', adminAuthHeader)
+        .send({ email, temporaryPassword: 'TempPass@2026' });
+      const uid = created.body.data.candidate.uid as string;
+      const token = `Bearer uid:${uid}`;
+      authUsers.get(uid)!.emailVerified = true;
+      store.users.set(uid, {
+        ...store.users.get(uid)!,
+        emailVerified: true,
+        mustChangePassword: false,
+        profileCompleted: true,
+        firstLoginCompleted: true,
+        accountSetupStatus: 'PROFILE_COMPLETED',
+      });
+      return { uid, token };
+    };
+
+    const studentA = await makeReadyStudent('studentA@example.com');
+    const studentB = await makeReadyStudent('studentB@example.com');
+
+    // Fetch document requirements (auto-seeds defaults)
+    const reqsRes = await request(app)
+      .get('/api/v1/student/documents')
+      .set('Authorization', studentA.token);
+    expect(reqsRes.status).toBe(200);
+    const pdfReq = (reqsRes.body.data as Array<{ requirement: { id: string; acceptedMimeTypes: string[] } }>).find(
+      (i) => i.requirement.acceptedMimeTypes.includes('application/pdf')
+    )!;
+
+    // 1. Reject fake/executable file (MZ header disguised as .pdf)
+    const fakeExe = await request(app)
+      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]), 'malicious.pdf');
+    expect(fakeExe.status).toBe(400);
+
+    // 2. Reject oversized file (> 5 MB)
+    const oversizedBuf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(5 * 1024 * 1024 + 64, 0x20)]);
+    const tooLarge = await request(app)
+      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', oversizedBuf, 'huge.pdf');
+    expect(tooLarge.status).toBe(400);
+
+    // 3. Student A uploads valid PDF (v1)
+    const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF');
+    const uploadV1 = await request(app)
+      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', validPdf, 'aadhaar-v1.pdf');
+    expect(uploadV1.status).toBe(201);
+    expect(uploadV1.body.data.currentVersion).toBe(1);
+    const docId = uploadV1.body.data.id as string;
+
+    // 4. Student A can download their own document
+    const ownDownload = await request(app)
+      .get(`/api/v1/student/documents/${docId}/download`)
+      .set('Authorization', studentA.token);
+    expect(ownDownload.status).toBe(200);
+
+    // 5. Cross-user access DENIED for Student B on Student A's document
+    const crossStudentDownload = await request(app)
+      .get(`/api/v1/student/documents/${docId}/download`)
+      .set('Authorization', studentB.token);
+    expect(crossStudentDownload.status).toBe(403);
+
+    const crossAdminDownload = await request(app)
+      .get(`/api/v1/admin/documents/${docId}/download`)
+      .set('Authorization', studentB.token);
+    expect(crossAdminDownload.status).toBe(403);
+
+    const crossAdminVerify = await request(app)
+      .post(`/api/v1/admin/documents/${docId}/verify`)
+      .set('Authorization', studentB.token)
+      .send({ decision: 'VERIFIED', remarks: 'Unauthorized attempt' });
+    expect(crossAdminVerify.status).toBe(403);
+
+    // 6. Replacement / versioning: Student A uploads v2
+    const validPdfV2 = Buffer.from('%PDF-1.4\n% version 2\n%%EOF');
+    const uploadV2 = await request(app)
+      .post(`/api/v1/student/documents/${pdfReq.requirement.id}/upload`)
+      .set('Authorization', studentA.token)
+      .attach('file', validPdfV2, 'aadhaar-v2.pdf');
+    expect(uploadV2.status).toBe(201);
+    expect(uploadV2.body.data.currentVersion).toBe(2);
+
+    // 7. Admin downloads and verifies clean document
+    const adminDownload = await request(app)
+      .get(`/api/v1/admin/documents/${docId}/download`)
+      .set('Authorization', adminAuthHeader);
+    expect(adminDownload.status).toBe(200);
+
+    const adminVerify = await request(app)
+      .post(`/api/v1/admin/documents/${docId}/verify`)
+      .set('Authorization', adminAuthHeader)
+      .send({ decision: 'VERIFIED', remarks: 'Clear PDF verified' });
+    expect(adminVerify.status).toBe(200);
+    expect(adminVerify.body.data.status).toBe('VERIFIED');
   });
 });

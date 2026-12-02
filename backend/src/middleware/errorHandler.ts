@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import multer from 'multer';
 import { ZodError } from 'zod';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
@@ -14,6 +15,14 @@ export function errorHandler(
 
   if (err instanceof AppError) {
     return sendError(res, err.statusCode, err.code, err.message, err.details, requestId);
+  }
+
+  if (err instanceof multer.MulterError) {
+    const message =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'File size exceeds the maximum allowed 5 MB limit.'
+        : err.message;
+    return sendError(res, 400, 'FILE_UPLOAD_ERROR', message, undefined, requestId);
   }
 
   if (err instanceof ZodError) {
