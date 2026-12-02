@@ -1,14 +1,19 @@
 import * as React from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { passwordSchema } from '@workdesk/shared';
-import { confirmPasswordReset, verifyPasswordResetCode } from 'firebase/auth';
+import {
+  confirmPasswordReset,
+  signInWithEmailAndPassword,
+  verifyPasswordResetCode,
+} from 'firebase/auth';
 import { CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { useForm } from 'react-hook-form';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { Button } from '@/components/ui/Button';
 import { CompanyFooter } from '@/components/ui/CompanyFooter';
 import { Input } from '@/components/ui/Input';
+import { apiRequest } from '@/lib/api';
 import { auth } from '@/lib/firebase';
 
 const resetSchema = z
@@ -22,6 +27,7 @@ const resetSchema = z
   });
 
 export function ResetPasswordPage() {
+  const navigate = useNavigate();
   const [params] = useSearchParams();
   const oobCode = params.get('oobCode') || '';
   const [verifiedEmail, setVerifiedEmail] = React.useState<string | null>(null);
@@ -51,6 +57,37 @@ export function ResetPasswordPage() {
     setCodeError(null);
     try {
       await confirmPasswordReset(auth, oobCode, values.password);
+      if (verifiedEmail) {
+        try {
+          await signInWithEmailAndPassword(auth, verifiedEmail, values.password);
+          const firstLogin = await apiRequest<{
+            user: { role: string };
+            setupStep: string;
+          }>('/auth/first-login', { method: 'POST' }, { forceRefreshToken: true });
+          if (firstLogin.data.user.role === 'STUDENT') {
+            const completed = await apiRequest<{ setupStep?: string }>(
+              '/auth/complete-password-change',
+              { method: 'POST' },
+              { forceRefreshToken: true }
+            ).catch(() => null);
+            const nextStep = completed?.data?.setupStep || firstLogin.data.setupStep;
+            if (nextStep === 'VERIFY_EMAIL') {
+              navigate('/student/setup/verify-email', { replace: true });
+              return;
+            }
+            if (nextStep === 'CREATE_PROFILE') {
+              navigate('/student/setup/profile', { replace: true });
+              return;
+            }
+            if (nextStep === 'COMPLETED') {
+              navigate('/student/dashboard', { replace: true });
+              return;
+            }
+          }
+        } catch {
+          // Fall back to explicit Sign In screen if automatic session sync cannot proceed
+        }
+      }
       setSuccess(true);
     } catch (err) {
       setCodeError(err instanceof Error ? err.message : 'Failed to reset password.');

@@ -155,6 +155,29 @@ vi.mock('../src/config/firebase.js', () => {
       };
     },
     getUser: async (uid: string) => authUsers.get(uid),
+    getUserByEmail: async (email: string) => {
+      for (const u of authUsers.values()) {
+        if (u.email === email) return u;
+      }
+      const err = new Error('Not found') as Error & { code: string };
+      err.code = 'auth/user-not-found';
+      throw err;
+    },
+    createUser: async (input: { email: string; emailVerified?: boolean; disabled?: boolean }) => {
+      const uid = `created-${authUsers.size + 1}`;
+      const rec = {
+        uid,
+        email: input.email,
+        emailVerified: Boolean(input.emailVerified),
+        disabled: Boolean(input.disabled),
+        tokensValidAfterTime: new Date().toISOString(),
+      };
+      authUsers.set(uid, rec);
+      return rec;
+    },
+    setCustomUserClaims: async () => {},
+    generatePasswordResetLink: async (email: string) =>
+      `https://heal-bharat-workdesk.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=secret-token-123&email=${encodeURIComponent(email)}`,
     revokeRefreshTokens: async () => {},
   };
 
@@ -386,5 +409,66 @@ describe('Transactional Email System, Gmail SMTP, Outbox Retry & Security', () =
     expect(resolveSafePortalUrl('https://evil.example.com/steal')).toMatch(/\/student\/dashboard$/);
     expect(resolveSafePortalUrl('//evil.example.com')).toMatch(/\/student\/dashboard$/);
     expect(resolveSafePortalUrl('/student/offer-letter')).toMatch(/\/student\/offer-letter$/);
+  });
+
+  it('automatically sends branded Welcome & Onboarding Guide email on candidate creation, redacts tokens from logs, preserves account on SMTP failure, and rate-limits resends', async () => {
+    const adminToken = seedAdmin();
+    mailSpies.sendMail.mockResolvedValue({ messageId: '<welcome-1@gmail.com>' });
+
+    const createRes = await request(app)
+      .post('/api/v1/admin/candidates')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        email: 'newstudent@example.com',
+        temporaryPassword: 'TempPass!2026Strong',
+        requirePasswordChange: true,
+        sendInvitation: false, // Even if false, Welcome Email MUST be sent automatically
+        accountStatus: 'ACTIVE',
+      });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.data.invitation.created).toBe(true);
+    expect(createRes.body.data.invitation.emailSent).toBe(true);
+
+    const welcomeMail = mailSpies.sendMail.mock.calls.find((c) =>
+      String(c[0]?.subject || '').includes('WorkDesk Account Is Ready')
+    )?.[0];
+    expect(welcomeMail).toBeDefined();
+    expect(welcomeMail.to).toBe('newstudent@example.com');
+    expect(welcomeMail.subject).toBe(
+      'Welcome to Heal Bharat Services LLP | Your WorkDesk Account Is Ready'
+    );
+    expect(welcomeMail.html).toContain('Activate My WorkDesk Account');
+    expect(welcomeMail.html).toContain('View Onboarding Guide');
+    expect(welcomeMail.html).toContain('DP01');
+    expect(welcomeMail.html).toContain('DP10');
+    expect(welcomeMail.html).toContain('https://healbharatservices.com');
+    expect(welcomeMail.html).not.toContain('TempPass!2026Strong');
+
+    // Stored logs never expose raw oobCode token
+    const storedLogs = Array.from(getCol('emailLogs').values());
+    expect(JSON.stringify(storedLogs)).not.toContain('secret-token-123');
+    expect(JSON.stringify(Array.from(getCol('auditLogs').values()))).not.toContain('secret-token-123');
+
+    // Rapid resend within 60s is rate-limited
+    const uid = createRes.body.data.user.uid as string;
+    const rapidResend = await request(app)
+      .post(`/api/v1/admin/candidates/${uid}/send-invitation`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(rapidResend.status).toBe(400);
+
+    // SMTP failure does not roll back account creation
+    mailSpies.sendMail.mockRejectedValue(new Error('Temporary SMTP failure'));
+    const failCreate = await request(app)
+      .post('/api/v1/admin/candidates')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        email: 'smtpfail@example.com',
+        temporaryPassword: 'TempPass!2026Strong',
+        requirePasswordChange: true,
+        accountStatus: 'ACTIVE',
+      });
+    expect(failCreate.status).toBe(201);
+    expect(failCreate.body.data.invitation.emailSent).toBe(false);
+    expect(failCreate.body.data.invitation.status).toBe('FAILED');
   });
 });

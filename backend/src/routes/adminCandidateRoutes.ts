@@ -17,7 +17,10 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { validateBody, validateQuery } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { generateCandidateId } from '../services/candidateIdService.js';
-import { sendEmail, sendTemplatedEmail } from '../services/emailService.js';
+import {
+  getPortalBaseUrl,
+  sendWelcomeOnboardingEmail,
+} from '../services/emailService.js';
 import { createNotification } from '../services/notificationService.js';
 import { Errors } from '../utils/errors.js';
 import { sendSuccess } from '../utils/response.js';
@@ -31,7 +34,7 @@ adminCandidateRouter.post(
   '/',
   validateBody(createCandidateSchema),
   async (req, res, next) => {
-    const { email, temporaryPassword, requirePasswordChange, sendInvitation, accountStatus } =
+    const { email, temporaryPassword, requirePasswordChange, accountStatus } =
       req.body as z.infer<typeof createCandidateSchema>;
 
     let createdAuthUid: string | null = null;
@@ -119,72 +122,60 @@ adminCandidateRouter.post(
       batch.set(adminDb.collection('candidates').doc(authUser.uid), candidateRecord);
       await batch.commit();
 
-      // Create invitation record if requested
-      let invitationInfo: {
-        created: boolean;
-        emailSent: boolean;
-        message: string;
-        passwordResetLink?: string;
-      } = {
-        created: false,
-        emailSent: false,
-        message: 'Invitation not requested.',
-      };
+      // Always generate activation link & send mandatory Welcome + Onboarding Guide email
+      const inviteId = crypto.randomUUID();
+      const expiresAt = new Date(
+        Date.now() + env.tempPasswordExpiryHours * 60 * 60 * 1000
+      ).toISOString();
 
-      if (sendInvitation) {
-        const inviteId = crypto.randomUUID();
-        const expiresAt = new Date(
-          Date.now() + env.tempPasswordExpiryHours * 60 * 60 * 1000
-        ).toISOString();
-
-        const emailConfigured = isEmailProviderConfigured();
-        let resetLink: string | undefined;
-        try {
-          resetLink = await adminAuth.generatePasswordResetLink(email);
-        } catch {
-          // Emulator or unconfigured action code settings fallback
-          resetLink = undefined;
-        }
-
-        const emailResult = await sendTemplatedEmail({
-          eventKey: 'STUDENT_ACCOUNT_INVITATION',
-          to: email,
-          candidateUid: authUser.uid,
-          candidateId,
-          candidateName: candidateId,
-          actionUrl: '/student/login',
-          actionLabel: 'Activate Student Account',
-          idempotencyKey: `account_invite:${authUser.uid}`,
-          metaRows: [{ label: 'Portal Login', value: 'Student Login' }],
-          variables: {
-            candidateName: 'Candidate',
-            candidateId,
-          },
+      const emailConfigured = isEmailProviderConfigured();
+      const loginContinueUrl = `${getPortalBaseUrl()}/student/login`;
+      let activationUrl = loginContinueUrl;
+      try {
+        activationUrl = await adminAuth.generatePasswordResetLink(email, {
+          url: loginContinueUrl,
         });
-
-        const invitation: AccountInvitation = {
-          id: inviteId,
-          uid: authUser.uid,
-          email,
-          candidateId,
-          status: emailResult.sent ? 'SENT' : 'NOT_CONFIGURED',
-          deliveryConfigured: emailConfigured,
-          expiresAt,
-          createdBy: req.auth!.uid,
-          createdAt: now,
-          sentAt: emailResult.sent ? now : null,
-        };
-
-        await adminDb.collection('accountInvitations').doc(inviteId).set(invitation);
-        invitationInfo = {
-          created: true,
-          emailSent: emailResult.sent,
-          message: emailResult.message,
-          ...(resetLink ? { passwordResetLink: resetLink } : {}),
-        };
+      } catch {
+        activationUrl = loginContinueUrl;
       }
 
-      // Create welcome notification & audit log
+      const emailResult = await sendWelcomeOnboardingEmail({
+        candidateUid: authUser.uid,
+        candidateId,
+        candidateEmail: email,
+        candidateFullName: candidateId,
+        activationUrl,
+        idempotencyKey: `welcome_invite:${authUser.uid}`,
+      });
+
+      const invitationStatus = emailResult.sent
+        ? 'PROVIDER_ACCEPTED'
+        : emailConfigured
+        ? 'FAILED'
+        : 'QUEUED';
+
+      const invitation: AccountInvitation = {
+        id: inviteId,
+        uid: authUser.uid,
+        email,
+        candidateId,
+        status: emailResult.sent ? 'SENT' : 'NOT_CONFIGURED',
+        deliveryConfigured: emailConfigured,
+        expiresAt,
+        createdBy: req.auth!.uid,
+        createdAt: now,
+        sentAt: emailResult.sent ? now : null,
+      };
+
+      await adminDb.collection('accountInvitations').doc(inviteId).set(invitation);
+      const invitationInfo = {
+        created: true,
+        emailSent: emailResult.sent,
+        status: invitationStatus,
+        message: emailResult.message,
+      };
+
+      // Create welcome notification & audit log (never log activation tokens)
       await createNotification({
         recipientUid: authUser.uid,
         type: 'ACCOUNT_CREATED',
@@ -205,7 +196,7 @@ adminCandidateRouter.post(
           email,
           accountStatus,
           requirePasswordChange,
-          sendInvitation,
+          welcomeEmailStatus: invitationStatus,
         },
       });
 
@@ -619,17 +610,25 @@ adminCandidateRouter.post(
   }
 );
 
-// 8. Send Invitation
+// 8. Send / Resend Invitation (rate-limited to prevent abuse)
 adminCandidateRouter.post('/:uid/send-invitation', async (req, res, next) => {
   try {
     const uid = String(req.params.uid);
-    const [userSnap, candSnap] = await Promise.all([
+    const [userSnap, candSnap, prevInvitesSnap] = await Promise.all([
       adminDb.collection('users').doc(uid).get(),
       adminDb.collection('candidates').doc(uid).get(),
+      adminDb.collection('accountInvitations').where('uid', '==', uid).get(),
     ]);
 
     if (!userSnap.exists || !candSnap.exists) {
       throw Errors.notFound('Candidate not found');
+    }
+
+    const recentInvite = prevInvitesSnap.docs
+      .map((d) => d.data() as AccountInvitation)
+      .find((inv) => Date.now() - new Date(inv.createdAt).getTime() < 60_000);
+    if (recentInvite) {
+      throw Errors.badRequest('Please wait 60 seconds before resending another invitation.');
     }
 
     const user = userSnap.data() as UserRecord;
@@ -639,19 +638,24 @@ adminCandidateRouter.post('/:uid/send-invitation', async (req, res, next) => {
       Date.now() + env.tempPasswordExpiryHours * 60 * 60 * 1000
     ).toISOString();
 
-    let resetLink: string | undefined;
+    const loginContinueUrl = `${getPortalBaseUrl()}/student/login`;
+    let activationUrl = loginContinueUrl;
     try {
-      resetLink = await adminAuth.generatePasswordResetLink(user.email);
+      activationUrl = await adminAuth.generatePasswordResetLink(user.email, {
+        url: loginContinueUrl,
+      });
     } catch {
-      resetLink = undefined;
+      activationUrl = loginContinueUrl;
     }
 
     const emailConfigured = isEmailProviderConfigured();
-    const emailResult = await sendEmail({
-      to: user.email,
-      subject: 'Heal Bharat WorkDesk - Account Invitation',
-      html: `<p>Your Heal Bharat WorkDesk account (${candidate.candidateId}) is ready.</p>`,
-      text: `Your Heal Bharat WorkDesk account (${candidate.candidateId}) is ready.`,
+    const emailResult = await sendWelcomeOnboardingEmail({
+      candidateUid: uid,
+      candidateId: candidate.candidateId,
+      candidateEmail: user.email,
+      candidateFullName: candidate.personalInformation?.fullLegalName || candidate.candidateId,
+      activationUrl,
+      idempotencyKey: `welcome_resend:${uid}:${now.slice(0, 16)}`,
     });
 
     const inviteId = crypto.randomUUID();
@@ -675,17 +679,21 @@ adminCandidateRouter.post('/:uid/send-invitation', async (req, res, next) => {
       actorUid: req.auth!.uid,
       actorRole: 'ADMIN',
       targetUid: uid,
-      action: 'Created account invitation record',
+      action: 'Sent Welcome & Onboarding Guide invitation email',
       requestId: req.requestId,
-      metadata: { deliveryConfigured: emailConfigured, emailSent: emailResult.sent },
+      metadata: {
+        deliveryConfigured: emailConfigured,
+        emailSent: emailResult.sent,
+        status: emailResult.sent ? 'PROVIDER_ACCEPTED' : emailConfigured ? 'FAILED' : 'QUEUED',
+      },
     });
 
     sendSuccess(res, {
       invitation,
       emailSent: emailResult.sent,
       deliveryConfigured: emailConfigured,
+      status: emailResult.sent ? 'PROVIDER_ACCEPTED' : emailConfigured ? 'FAILED' : 'QUEUED',
       message: emailResult.message,
-      ...(resetLink ? { passwordResetLink: resetLink } : {}),
     });
   } catch (err) {
     next(err);

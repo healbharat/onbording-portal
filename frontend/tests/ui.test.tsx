@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProtectedRoute } from '../src/components/auth/RouteGuards';
 import { StepLockGuard } from '../src/components/student/StepLockGuard';
 import { AuthProvider } from '../src/context/AuthContext';
+import { CreateCandidatePage } from '../src/pages/admin/CreateCandidatePage';
 import { LoginPage } from '../src/pages/auth/LoginPage';
 import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
 
@@ -329,5 +330,17 @@ describe('Heal Bharat WorkDesk UI', () => {
     });
     expect(screen.getByRole('button', { name: /Open Current Step/i })).toBeInTheDocument();
     expect(screen.queryByText('Unlocked DP07 Content')).not.toBeInTheDocument();
+  });
+
+  it('renders CreateCandidatePage with permanent automatic welcome email notice and no optional invitation checkbox', () => {
+    renderWithProviders(<CreateCandidatePage />, ['/admin/candidates/create']);
+    expect(
+      screen.getByText(
+        /An official account activation and onboarding guide email will automatically be sent to this student/i
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Create account invitation & password setup link/i)
+    ).not.toBeInTheDocument();
   });
 });

@@ -176,9 +176,13 @@ export function resolveSafePortalUrl(target?: string | null): string {
   try {
     const baseParsed = new URL(base);
     const targetParsed = new URL(raw);
-    const allowedOrigins = new Set([baseParsed.origin, 'https://heal-bharat-workdesk.web.app']);
+    const allowedOrigins = new Set([
+      baseParsed.origin,
+      'https://heal-bharat-workdesk.web.app',
+      'https://heal-bharat-workdesk.firebaseapp.com',
+    ]);
     if (allowedOrigins.has(targetParsed.origin)) {
-      return `${baseParsed.origin}${targetParsed.pathname}${targetParsed.search}`;
+      return `${targetParsed.origin}${targetParsed.pathname}${targetParsed.search}`;
     }
   } catch {
     // Fall back to safe dashboard URL
@@ -427,7 +431,10 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
         candidateId: payload.candidateId,
         metaRows: payload.metaRows,
       });
-  const fullText = `${payload.text}\n\nOpen: ${safeActionUrl}\nSupport: support.careerpluse@gmail.com`;
+  const fullText = payload.skipBrandWrapper
+    ? payload.text
+    : `${payload.text}\n\nOpen: ${safeActionUrl}\nSupport: support.careerpluse@gmail.com`;
+  const redactTokens = (s: string) => s.replace(/oobCode=[^&\s"'<>]+/gi, 'oobCode=[REDACTED]');
 
   const logRecord: EmailDeliveryLogRecord = {
     id: logId,
@@ -444,8 +451,8 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
     candidateId: payload.candidateId ?? null,
     candidateName: payload.candidateName ?? null,
     idempotencyKey: payload.idempotencyKey ?? null,
-    htmlBody: fullHtml,
-    textBody: fullText,
+    htmlBody: redactTokens(fullHtml),
+    textBody: redactTokens(fullText),
     actionUrl: safeActionUrl,
     nextRetryAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     lastAttemptAt: null,
@@ -668,5 +675,207 @@ export async function sendTemplatedEmail(params: {
     actionLabel: params.actionLabel ?? null,
     idempotencyKey: params.idempotencyKey ?? null,
     metaRows: params.metaRows,
+  });
+}
+
+export function buildWelcomeOnboardingGuideEmail(params: {
+  candidateFullName: string;
+  candidateId: string;
+  candidateEmail: string;
+  activationUrl: string;
+}): { subject: string; html: string; text: string; safeActivationUrl: string; safeGuideUrl: string } {
+  const safeName = escapeHtml(params.candidateFullName || 'Candidate');
+  const safeCid = escapeHtml(params.candidateId);
+  const safeEmail = escapeHtml(params.candidateEmail);
+  const safeActivationUrl = resolveSafePortalUrl(params.activationUrl);
+  const safeGuideUrl = resolveSafePortalUrl('/student/onboarding');
+  const supportEmail = env.emailFrom || 'support.careerpluse@gmail.com';
+  const subject = 'Welcome to Heal Bharat Services LLP | Your WorkDesk Account Is Ready';
+
+  const dpSteps: Array<[string, string, boolean]> = [
+    ['DP01', 'Review and Accept Your Offer Letter.', false],
+    ['DP02', 'Read and Acknowledge Company Guidelines.', false],
+    ['DP03', 'Review and Accept Terms & Conditions.', false],
+    ['DP04', 'Upload Your Passport Photo and Masked Aadhaar or Accepted Alternative ID.', false],
+    ['DP05', 'HR Document Verification. Wait for Admin approval.', true],
+    ['DP06', 'Review and Sign the Confidentiality/NDA Agreement.', false],
+    ['DP07', 'Review and Sign the Internship Agreement.', false],
+    ['DP08', 'Read and Acknowledge Internship Completion & Exit Policies.', false],
+    ['DP09', 'Review and Submit the Final Candidate Declaration.', false],
+    ['DP10', 'Final HR Approval and Joining Confirmation.', true],
+  ];
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#F1F5F9;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#10243B;padding:22px 26px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td>
+                    <span style="display:inline-block;background-color:#2563EB;color:#FFFFFF;font-weight:700;font-size:13px;padding:6px 10px;border-radius:5px;letter-spacing:0.5px;">HB</span>
+                    <span style="margin-left:10px;color:#FFFFFF;font-size:16px;font-weight:700;vertical-align:middle;">Heal Bharat Services LLP</span>
+                  </td>
+                  <td align="right" style="color:#CBD5E1;font-size:11px;font-weight:600;">Heal Bharat WorkDesk</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px;font-size:14px;line-height:1.6;color:#1E293B;">
+              <p style="margin:0 0 12px 0;">Hello ${safeName},</p>
+              <p style="margin:0 0 12px 0;">Welcome to <strong>Heal Bharat Services LLP</strong>!</p>
+              <p style="margin:0 0 16px 0;">Your official candidate account has been created on <strong>Heal Bharat WorkDesk</strong>, our secure onboarding and document management platform.</p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;border:1px solid #E2E8F0;border-radius:6px;background-color:#F8FAFC;">
+                <tr>
+                  <td style="padding:9px 14px;font-size:12px;font-weight:600;color:#475569;border-bottom:1px solid #E2E8F0;width:38%;">Your Candidate ID</td>
+                  <td style="padding:9px 14px;font-size:12px;font-weight:700;color:#10243B;border-bottom:1px solid #E2E8F0;">${safeCid}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px 14px;font-size:12px;font-weight:600;color:#475569;">Registered Email</td>
+                  <td style="padding:9px 14px;font-size:12px;color:#0F172A;">${safeEmail}</td>
+                </tr>
+              </table>
+
+              <div style="margin:22px 0;">
+                <a href="${escapeHtml(safeActivationUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#2563EB;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:600;padding:12px 22px;border-radius:6px;margin-right:10px;margin-bottom:8px;">
+                  Activate My WorkDesk Account
+                </a>
+                <a href="${escapeHtml(safeGuideUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#FFFFFF;color:#10243B;text-decoration:none;font-size:13px;font-weight:600;padding:11px 18px;border:1px solid #CBD5E1;border-radius:6px;margin-bottom:8px;">
+                  View Onboarding Guide
+                </a>
+              </div>
+
+              <h3 style="margin:20px 0 6px 0;font-size:14px;color:#10243B;">STEP 1 — Activate Your Account</h3>
+              <p style="margin:0 0 12px 0;font-size:13px;">Click the secure activation link in this email and set your password. Never share your password with anyone.</p>
+
+              <h3 style="margin:16px 0 6px 0;font-size:14px;color:#10243B;">STEP 2 — Complete Your Profile</h3>
+              <p style="margin:0 0 12px 0;font-size:13px;">Log in to Heal Bharat WorkDesk and fill in all mandatory personal, educational, and contact details.</p>
+
+              <h3 style="margin:16px 0 6px 0;font-size:14px;color:#10243B;">STEP 3 — Wait for Your Offer Letter</h3>
+              <p style="margin:0 0 12px 0;font-size:13px;">Once your profile is reviewed, HR will issue your official Offer Letter. You will receive an email notification when it is available.</p>
+
+              <h3 style="margin:16px 0 8px 0;font-size:14px;color:#10243B;">STEP 4 — Follow DP01–DP10 in Order</h3>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:8px 0 14px 0;border:1px solid #E2E8F0;border-radius:6px;">
+                ${dpSteps
+                  .map(
+                    ([code, desc, isHr]) =>
+                      `<tr>
+                        <td style="padding:8px 12px;font-size:12px;border-bottom:1px solid #E2E8F0;background-color:${isHr ? '#FFFBEB' : '#FFFFFF'};">
+                          <strong style="color:#10243B;">${code}</strong> — ${escapeHtml(desc)}
+                          ${isHr ? '<span style="display:inline-block;margin-left:6px;background-color:#FEF3C7;color:#92400E;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;">HR APPROVAL</span>' : ''}
+                        </td>
+                      </tr>`
+                  )
+                  .join('')}
+              </table>
+
+              <div style="margin:14px 0;padding:12px 14px;border-left:4px solid #2563EB;background-color:#EFF6FF;border-radius:4px;font-size:12px;color:#1E3A8A;">
+                <strong>IMPORTANT:</strong><br />
+                Each step is unlocked only after the preceding step is successfully completed. You cannot skip ahead.<br />
+                For <strong>DP05</strong> and <strong>DP10</strong>, no student action is needed while HR approval is pending.
+              </div>
+
+              <h3 style="margin:16px 0 6px 0;font-size:14px;color:#10243B;">STEP 5 — Monitor Your Dashboard</h3>
+              <p style="margin:0 0 12px 0;font-size:13px;">Visit the &ldquo;My Onboarding&rdquo; page to see your current task, completed stages, locked steps, required actions and progress. You will receive new email notifications whenever HR issues, approves, rejects or requests an action from you.</p>
+
+              <h3 style="margin:16px 0 6px 0;font-size:14px;color:#10243B;">STEP 6 — Get Support</h3>
+              <p style="margin:0 0 6px 0;font-size:13px;">For help, use the Help &amp; Support section in WorkDesk or reply to <a href="mailto:${escapeHtml(supportEmail)}" style="color:#2563EB;text-decoration:none;">${escapeHtml(supportEmail)}</a>.</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#F8FAFC;border-top:1px solid #E2E8F0;padding:16px 26px;font-size:11px;color:#64748B;line-height:1.6;">
+              <strong>Heal Bharat Services LLP</strong><br />
+              <a href="https://healbharatservices.com" style="color:#2563EB;text-decoration:none;">https://healbharatservices.com</a> ·
+              Portal: <a href="${escapeHtml(getPortalBaseUrl())}" style="color:#2563EB;text-decoration:none;">${escapeHtml(getPortalBaseUrl())}</a> ·
+              Support: <a href="mailto:${escapeHtml(supportEmail)}" style="color:#2563EB;text-decoration:none;">${escapeHtml(supportEmail)}</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    `Hello ${params.candidateFullName || 'Candidate'},`,
+    '',
+    'Welcome to Heal Bharat Services LLP!',
+    'Your official candidate account has been created on Heal Bharat WorkDesk, our secure onboarding and document management platform.',
+    '',
+    `Your Candidate ID: ${params.candidateId}`,
+    `Registered Email: ${params.candidateEmail}`,
+    '',
+    `Activate My WorkDesk Account: ${safeActivationUrl}`,
+    `View Onboarding Guide: ${safeGuideUrl}`,
+    '',
+    'STEP 1 — Activate Your Account',
+    'Click the secure activation link in this email and set your password. Never share your password with anyone.',
+    '',
+    'STEP 2 — Complete Your Profile',
+    'Log in to Heal Bharat WorkDesk and fill in all mandatory personal, educational, and contact details.',
+    '',
+    'STEP 3 — Wait for Your Offer Letter',
+    'Once your profile is reviewed, HR will issue your official Offer Letter. You will receive an email notification when it is available.',
+    '',
+    'STEP 4 — Follow DP01–DP10 in Order',
+    ...dpSteps.map(([code, desc]) => `${code} — ${desc}`),
+    '',
+    'IMPORTANT:',
+    'Each step is unlocked only after the preceding step is successfully completed. You cannot skip ahead.',
+    'For DP05 and DP10, no student action is needed while HR approval is pending.',
+    '',
+    'STEP 5 — Monitor Your Dashboard',
+    'Visit the "My Onboarding" page to see your current task, completed stages, locked steps, required actions and progress.',
+    '',
+    'STEP 6 — Get Support',
+    `For help, use the Help & Support section in WorkDesk or reply to ${supportEmail}.`,
+    '',
+    'Heal Bharat Services LLP',
+    'https://healbharatservices.com',
+  ].join('\n');
+
+  return { subject, html, text, safeActivationUrl, safeGuideUrl };
+}
+
+export async function sendWelcomeOnboardingEmail(params: {
+  candidateUid: string;
+  candidateId: string;
+  candidateEmail: string;
+  candidateFullName?: string;
+  activationUrl: string;
+  idempotencyKey: string;
+}): Promise<EmailSendResult> {
+  const built = buildWelcomeOnboardingGuideEmail({
+    candidateFullName: params.candidateFullName || params.candidateId,
+    candidateId: params.candidateId,
+    candidateEmail: params.candidateEmail,
+    activationUrl: params.activationUrl,
+  });
+
+  return sendEmail({
+    to: params.candidateEmail,
+    subject: built.subject,
+    html: built.html,
+    text: built.text,
+    templateId: 'STUDENT_ACCOUNT_INVITATION',
+    eventKey: 'STUDENT_ACCOUNT_INVITATION',
+    candidateUid: params.candidateUid,
+    candidateId: params.candidateId,
+    candidateName: params.candidateFullName || params.candidateId,
+    actionUrl: '/student/login',
+    idempotencyKey: params.idempotencyKey,
+    skipBrandWrapper: true,
   });
 }

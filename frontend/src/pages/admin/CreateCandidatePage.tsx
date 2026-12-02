@@ -6,7 +6,17 @@ import {
   type CandidateRecord,
   type UserRecord,
 } from '@workdesk/shared';
-import { AlertTriangle, CheckCircle2, Copy, Eye, EyeOff, KeyRound, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Mail,
+  RefreshCw,
+  Send,
+} from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import type { z } from 'zod';
@@ -15,6 +25,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Select } from '@/components/ui/Select';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { apiRequest } from '@/lib/api';
 import { generateCryptographicPassword } from '@/lib/utils';
 
@@ -26,8 +37,8 @@ interface CreationResult {
   invitation: {
     created: boolean;
     emailSent: boolean;
+    status?: string;
     message: string;
-    passwordResetLink?: string;
   };
 }
 
@@ -36,6 +47,8 @@ export function CreateCandidatePage() {
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [createdResult, setCreatedResult] = React.useState<CreationResult | null>(null);
   const [copiedField, setCopiedField] = React.useState<string | null>(null);
+  const [resending, setResending] = React.useState(false);
+  const [resendFeedback, setResendFeedback] = React.useState<string | null>(null);
 
   const {
     register,
@@ -50,7 +63,7 @@ export function CreateCandidatePage() {
       email: '',
       temporaryPassword: '',
       requirePasswordChange: true,
-      sendInvitation: false,
+      sendInvitation: true,
       accountStatus: 'ACTIVE',
     },
   });
@@ -72,14 +85,45 @@ export function CreateCandidatePage() {
 
   const onSubmit = async (values: FormValues) => {
     setServerError(null);
+    setResendFeedback(null);
     try {
       const res = await apiRequest<CreationResult>('/admin/candidates', {
         method: 'POST',
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, sendInvitation: true }),
       });
       setCreatedResult(res.data);
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Failed to create candidate account');
+    }
+  };
+
+  const handleResendInvitation = async () => {
+    if (!createdResult || resending) return;
+    setResending(true);
+    setResendFeedback(null);
+    try {
+      const res = await apiRequest<{ emailSent: boolean; status: string; message: string }>(
+        `/admin/candidates/${createdResult.user.uid}/send-invitation`,
+        { method: 'POST' }
+      );
+      setCreatedResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              invitation: {
+                ...prev.invitation,
+                emailSent: res.data.emailSent,
+                status: res.data.status,
+                message: res.data.message,
+              },
+            }
+          : prev
+      );
+      setResendFeedback(res.data.message);
+    } catch (err) {
+      setResendFeedback(err instanceof Error ? err.message : 'Failed to resend invitation');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -123,53 +167,63 @@ export function CreateCandidatePage() {
                 </div>
               </div>
               <div>
-                <p className="text-xs text-[#64748B]">Registered Email</p>
+                <p className="text-xs text-[#64748B]">Student Email</p>
                 <p className="mt-1 font-medium text-[#0F172A]">{createdResult.user.email}</p>
+              </div>
+              <div>
+                <p className="text-xs text-[#64748B]">Invitation Email Status</p>
+                <div className="mt-1 flex items-center gap-2">
+                  <StatusBadge
+                    status={
+                      createdResult.invitation.status ||
+                      (createdResult.invitation.emailSent ? 'PROVIDER_ACCEPTED' : 'QUEUED')
+                    }
+                  />
+                  <span className="text-xs text-[#64748B]">{createdResult.invitation.message}</span>
+                </div>
               </div>
               <div>
                 <p className="text-xs text-[#64748B]">Account Status</p>
                 <p className="mt-1 font-medium text-[#0F172A]">{createdResult.user.accountStatus}</p>
               </div>
-              <div>
-                <p className="text-xs text-[#64748B]">Onboarding Status</p>
-                <p className="mt-1 font-medium text-[#0F172A]">
-                  {createdResult.candidate.onboardingStatus} (0% Profile)
-                </p>
-              </div>
             </div>
 
-            {createdResult.invitation.created && !createdResult.invitation.emailSent && (
+            {resendFeedback && (
+              <div className="rounded border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-[#2563EB]">
+                {resendFeedback}
+              </div>
+            )}
+
+            {!createdResult.invitation.emailSent && (
               <div className="flex items-start gap-2.5 rounded-md border border-amber-200 bg-amber-50 p-3.5 text-xs text-[#D97706]">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
-                  <p className="font-semibold">Invitation Email Not Sent</p>
+                  <p className="font-semibold">
+                    Welcome Email {createdResult.invitation.status || 'QUEUED'}
+                  </p>
                   <p className="mt-0.5 text-amber-900">{createdResult.invitation.message}</p>
-                  {createdResult.invitation.passwordResetLink && (
-                    <div className="mt-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          void copyText('link', createdResult.invitation.passwordResetLink!)
-                        }
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        {copiedField === 'link' ? 'Copied Setup Link' : 'Copy Password Setup Link'}
-                      </Button>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
 
             <div className="flex flex-wrap gap-3 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                loading={resending}
+                onClick={() => void handleResendInvitation()}
+              >
+                <Send className="h-4 w-4" />
+                Resend Invitation
+              </Button>
               <Link to={`/admin/candidates/${createdResult.user.uid}`}>
-                <Button variant="primary">View Candidate Record</Button>
+                <Button variant="primary">View Candidate Profile</Button>
               </Link>
               <Button
                 variant="outline"
                 onClick={() => {
                   setCreatedResult(null);
+                  setResendFeedback(null);
                   reset();
                 }}
               >
@@ -280,16 +334,13 @@ export function CreateCandidatePage() {
                   </span>
                 </label>
 
-                <label className="flex items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 rounded border-slate-300"
-                    {...register('sendInvitation')}
-                  />
-                  <span className="font-medium text-[#0F172A]">
-                    Create account invitation &amp; password setup link
+                <div className="flex items-start gap-2.5 rounded border border-blue-200 bg-blue-50 px-3 py-2.5 text-[#1E3A8A]">
+                  <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
+                  <span>
+                    An official account activation and onboarding guide email will automatically be
+                    sent to this student.
                   </span>
-                </label>
+                </div>
               </div>
 
               <div className="flex items-center gap-3 pt-2">
