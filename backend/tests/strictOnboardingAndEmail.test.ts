@@ -281,9 +281,9 @@ describe('Strict DP01-DP10 Sequential Enforcement & Admin Action Emails', () => 
     env.smtpHost = 'smtp.gmail.com';
     env.smtpPort = 465;
     env.smtpSecure = true;
-    env.smtpUser = 'support.healbharat@gmail.com';
+    env.smtpUser = 'support.careerpluse@gmail.com';
     env.smtpPass = 'app-pass';
-    env.emailFrom = 'support.healbharat@gmail.com';
+    env.emailFrom = 'support.careerpluse@gmail.com';
   });
 
   it('blocks DP03, DP04, DP07, DP09, and Admin-only steps with structured STEP_LOCKED errors while DP01 is incomplete', async () => {

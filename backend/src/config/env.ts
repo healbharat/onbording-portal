@@ -32,7 +32,9 @@ export const env = {
   requireMfaForAdminsInProd: process.env.REQUIRE_MFA_FOR_ADMINS_IN_PROD !== 'false',
 
   // Email Provider Configuration (NONE | GMAIL | SMTP | BREVO | ZOHO_SMTP)
-  emailProvider: (process.env.EMAIL_PROVIDER || 'NONE').toUpperCase(),
+  emailProvider: (
+    process.env.NODE_ENV === 'test' ? 'NONE' : process.env.EMAIL_PROVIDER || 'NONE'
+  ).toUpperCase(),
   smtpHost:
     process.env.SMTP_HOST ||
     ((process.env.EMAIL_PROVIDER || '').toUpperCase() === 'GMAIL' ? 'smtp.gmail.com' : ''),
@@ -46,10 +48,10 @@ export const env = {
   smtpUser:
     process.env.SMTP_USER ||
     ((process.env.EMAIL_PROVIDER || '').toUpperCase() === 'GMAIL'
-      ? 'support.healbharat@gmail.com'
+      ? 'support.careerpluse@gmail.com'
       : ''),
-  smtpPass: process.env.SMTP_PASS || '',
-  emailFrom: process.env.EMAIL_FROM || 'support.healbharat@gmail.com',
+  smtpPass: (process.env.SMTP_PASS || '').trim(),
+  emailFrom: process.env.EMAIL_FROM || 'support.careerpluse@gmail.com',
   emailFromName: process.env.EMAIL_FROM_NAME || 'Heal Bharat WorkDesk',
   emailWebhookSecret: process.env.EMAIL_WEBHOOK_SECRET || '',
 

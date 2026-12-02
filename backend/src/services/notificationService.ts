@@ -108,7 +108,7 @@ export async function sendAdminEventEmailSafe(params: {
     const adminEmails = adminUsersSnap.docs
       .map((d) => String(d.data()?.email || '').trim())
       .filter(Boolean);
-    const recipients = adminEmails.length > 0 ? adminEmails : ['support.healbharat@gmail.com'];
+    const recipients = adminEmails.length > 0 ? adminEmails : ['support.careerpluse@gmail.com'];
 
     await Promise.all(
       recipients.map((to) =>

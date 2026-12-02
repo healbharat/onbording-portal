@@ -275,7 +275,7 @@ export function wrapBrandedEmailHtml(params: {
             <td style="background-color:#F8FAFC;border-top:1px solid #E2E8F0;padding:16px 26px;font-size:11px;color:#64748B;line-height:1.5;">
               <strong>Heal Bharat Services LLP</strong> · Official Onboarding Portal<br />
               Website: <a href="${escapeHtml(getPortalBaseUrl())}" style="color:#2563EB;text-decoration:none;">${escapeHtml(getPortalBaseUrl())}</a> ·
-              Support: <a href="mailto:support.healbharat@gmail.com" style="color:#2563EB;text-decoration:none;">support.healbharat@gmail.com</a>
+              Support: <a href="mailto:support.careerpluse@gmail.com" style="color:#2563EB;text-decoration:none;">support.careerpluse@gmail.com</a>
             </td>
           </tr>
         </table>
@@ -427,7 +427,7 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
         candidateId: payload.candidateId,
         metaRows: payload.metaRows,
       });
-  const fullText = `${payload.text}\n\nOpen: ${safeActionUrl}\nSupport: support.healbharat@gmail.com`;
+  const fullText = `${payload.text}\n\nOpen: ${safeActionUrl}\nSupport: support.careerpluse@gmail.com`;
 
   const logRecord: EmailDeliveryLogRecord = {
     id: logId,
@@ -471,7 +471,7 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
     const transporter = createTransporter();
     const info = await transporter.sendMail({
       from: `"${env.emailFromName}" <${env.emailFrom}>`,
-      replyTo: 'support.healbharat@gmail.com',
+      replyTo: 'support.careerpluse@gmail.com',
       to: recipient,
       subject: payload.subject,
       html: fullHtml,
@@ -544,7 +544,7 @@ export async function retryEmailLogById(logId: string): Promise<EmailSendResult>
     const transporter = createTransporter();
     const info = await transporter.sendMail({
       from: `"${env.emailFromName}" <${env.emailFrom}>`,
-      replyTo: 'support.healbharat@gmail.com',
+      replyTo: 'support.careerpluse@gmail.com',
       to: log.recipientEmail,
       subject: log.subject,
       html: log.htmlBody || `<p>${escapeHtml(log.subject)}</p>`,

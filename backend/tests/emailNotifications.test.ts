@@ -251,9 +251,9 @@ describe('Transactional Email System, Gmail SMTP, Outbox Retry & Security', () =
     env.smtpHost = 'smtp.gmail.com';
     env.smtpPort = 465;
     env.smtpSecure = true;
-    env.smtpUser = 'support.healbharat@gmail.com';
+    env.smtpUser = 'support.careerpluse@gmail.com';
     env.smtpPass = 'test-app-password';
-    env.emailFrom = 'support.healbharat@gmail.com';
+    env.emailFrom = 'support.careerpluse@gmail.com';
   });
 
   it('sends branded Offer Letter email with deep-link CTA and prevents duplicate sends via idempotency', async () => {
@@ -295,7 +295,7 @@ describe('Transactional Email System, Gmail SMTP, Outbox Retry & Security', () =
       String(c[0]?.subject || '').includes('Offer Letter Is Ready')
     )?.[0];
     expect(offerCall).toBeDefined();
-    expect(offerCall.from).toContain('support.healbharat@gmail.com');
+    expect(offerCall.from).toContain('support.careerpluse@gmail.com');
     expect(offerCall.to).toBe('student101@example.com');
     expect(offerCall.html).toContain('Heal Bharat Services LLP');
     expect(offerCall.html).toContain('Aarav Patel');
