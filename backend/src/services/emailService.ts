@@ -329,6 +329,46 @@ export async function ensureDefaultEmailTemplates(actorUid = 'SYSTEM'): Promise<
   return created;
 }
 
+export interface NotificationSettingsRecord {
+  id: 'default';
+  enabledEvents: Record<string, boolean>;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export async function getNotificationSettings(): Promise<NotificationSettingsRecord> {
+  const ref = adminDb.collection('notificationSettings').doc('default');
+  const snap = await ref.get();
+  if (snap.exists) {
+    return snap.data() as NotificationSettingsRecord;
+  }
+  const enabledEvents: Record<string, boolean> = {};
+  for (const key of EMAIL_TEMPLATE_EVENTS) {
+    enabledEvents[key] = true;
+  }
+  return {
+    id: 'default',
+    enabledEvents,
+    updatedBy: 'SYSTEM',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function updateNotificationSettings(params: {
+  enabledEvents: Record<string, boolean>;
+  actorUid: string;
+}): Promise<NotificationSettingsRecord> {
+  const current = await getNotificationSettings();
+  const next: NotificationSettingsRecord = {
+    id: 'default',
+    enabledEvents: { ...current.enabledEvents, ...params.enabledEvents },
+    updatedBy: params.actorUid,
+    updatedAt: new Date().toISOString(),
+  };
+  await adminDb.collection('notificationSettings').doc('default').set(next);
+  return next;
+}
+
 export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult> {
   const recipient = (payload.to || '').trim();
   if (!EMAIL_REGEX.test(recipient)) {
@@ -337,6 +377,17 @@ export async function sendEmail(payload: EmailPayload): Promise<EmailSendResult>
       sent: false,
       message: 'Invalid recipient email address; notification skipped.',
     };
+  }
+
+  if (payload.eventKey && payload.eventKey !== 'CUSTOM') {
+    const settings = await getNotificationSettings();
+    if (settings.enabledEvents[payload.eventKey] === false) {
+      return {
+        configured: isEmailProviderConfigured(),
+        sent: false,
+        message: `Email event ${payload.eventKey} is disabled in Admin Notification Settings.`,
+      };
+    }
   }
 
   // Idempotency guard to prevent duplicate emails for the same transaction/event

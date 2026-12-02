@@ -15,9 +15,11 @@ import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import {
   ensureDefaultEmailTemplates,
+  getNotificationSettings,
   processPendingEmailOutbox,
   retryEmailLogById,
   sendTemplatedEmail,
+  updateNotificationSettings,
 } from '../services/emailService.js';
 import {
   ensureDefaultReminderRules,
@@ -120,6 +122,48 @@ emailAndReminderRouter.get(
   requireRole('ADMIN'),
   (_req, res) => {
     sendSuccess(res, getSafeEmailConfigStatus());
+  }
+);
+
+emailAndReminderRouter.get(
+  '/admin/notification-settings',
+  authenticate,
+  requireRole('ADMIN'),
+  async (_req, res, next) => {
+    try {
+      const settings = await getNotificationSettings();
+      sendSuccess(res, settings);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailAndReminderRouter.patch(
+  '/admin/notification-settings',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const body = req.body as { enabledEvents?: Record<string, boolean> };
+      if (!body.enabledEvents || typeof body.enabledEvents !== 'object') {
+        throw Errors.badRequest('enabledEvents map is required.');
+      }
+      const updated = await updateNotificationSettings({
+        enabledEvents: body.enabledEvents,
+        actorUid: req.auth!.uid,
+      });
+      await recordAuditLog({
+        eventType: 'SYSTEM_SETTINGS_UPDATED',
+        actorUid: req.auth!.uid,
+        actorRole: 'ADMIN',
+        action: 'Updated Admin Notification Settings',
+        requestId: req.requestId,
+      });
+      sendSuccess(res, updated);
+    } catch (err) {
+      next(err);
+    }
   }
 );
 

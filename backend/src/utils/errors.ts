@@ -25,6 +25,22 @@ export const Errors = {
     new AppError(403, 'MFA_REQUIRED', message),
   setupIncomplete: (step: string, message = 'Complete mandatory account setup before accessing this resource.') =>
     new AppError(403, 'SETUP_INCOMPLETE', message, { currentSetupStep: step }),
+  stepLocked: (details: {
+    requestedStep: string;
+    requiredStep: string;
+    requiredStepTitle: string;
+    currentStep: string;
+    currentStepTitle: string;
+    redirectRoute: string;
+    message?: string;
+  }) =>
+    new AppError(
+      403,
+      'STEP_LOCKED',
+      details.message ||
+        `Please complete ${details.requiredStep} — ${details.requiredStepTitle} before continuing.`,
+      details
+    ),
   notFound: (message = 'Resource not found') =>
     new AppError(404, 'NOT_FOUND', message),
   conflict: (message = 'Resource already exists') =>

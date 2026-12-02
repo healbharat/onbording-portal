@@ -33,7 +33,10 @@ import {
   savePrivateFile,
   scanFileBuffer,
 } from '../services/storageService.js';
-import { completeTaskByProcessCode } from '../services/workflowEngineService.js';
+import {
+  assertStudentStepUnlockedIfAssigned,
+  completeTaskByProcessCode,
+} from '../services/workflowEngineService.js';
 import { Errors } from '../utils/errors.js';
 import { sendSuccess } from '../utils/response.js';
 
@@ -549,6 +552,7 @@ documentRouter.post(
     try {
       assertStorageConfigured();
       const uid = req.auth!.uid;
+      await assertStudentStepUnlockedIfAssigned(uid, 'DP04');
       const requirementId = String(req.params.requirementId);
 
       const reqSnap = await adminDb.collection('documentRequirements').doc(requirementId).get();
@@ -761,6 +765,7 @@ documentRouter.post(
   async (req, res, next) => {
     try {
       const uid = req.auth!.uid;
+      await assertStudentStepUnlockedIfAssigned(uid, 'DP04');
       const [reqs, candSnap, docsSnap] = await Promise.all([
         ensureDefaultRequirements(),
         adminDb.collection('candidates').doc(uid).get(),

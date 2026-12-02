@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { CandidateAgreementRecord, SignatureEvidenceRecord } from '@workdesk/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Download, Eraser, FileSignature, PenTool } from 'lucide-react';
+import { StepLockGuard } from '@/components/student/StepLockGuard';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -14,6 +15,14 @@ import { apiRequest, fetchAuthorizedBlob } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
 
 export function StudentAgreementsPage() {
+  return (
+    <StepLockGuard step="DP06">
+      <StudentAgreementsContent />
+    </StepLockGuard>
+  );
+}
+
+function StudentAgreementsContent() {
   const queryClient = useQueryClient();
   const [activeAgr, setActiveAgr] = React.useState<CandidateAgreementRecord | null>(null);
   const [method, setMethod] = React.useState<'TYPED_NAME' | 'DRAWN_CANVAS'>('TYPED_NAME');

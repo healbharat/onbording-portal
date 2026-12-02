@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProtectedRoute } from '../src/components/auth/RouteGuards';
+import { StepLockGuard } from '../src/components/student/StepLockGuard';
 import { AuthProvider } from '../src/context/AuthContext';
 import { LoginPage } from '../src/pages/auth/LoginPage';
 import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
@@ -275,5 +276,58 @@ describe('Heal Bharat WorkDesk UI', () => {
     await waitFor(() => {
       expect(screen.getByText('Welcome to Heal Bharat WorkDesk')).toBeInTheDocument();
     });
+  });
+
+  it('renders STEP_LOCKED message and Open Current Step button when deep-linking to a locked DP step', async () => {
+    mockAuth.currentUser = {
+      uid: 'stu-locked',
+      email: 'locked@example.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/student/onboarding/access')) {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({
+            success: false,
+            error: {
+              code: 'STEP_LOCKED',
+              message: 'Please complete DP01 — Offer Letter Acceptance before continuing.',
+              details: {
+                requestedStep: 'DP07',
+                requiredStep: 'DP01',
+                requiredStepTitle: 'Offer Letter Acceptance',
+                currentStep: 'DP01',
+                currentStepTitle: 'Offer Letter Acceptance',
+                redirectRoute: '/student/offer-letter',
+              },
+            },
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { user: null, candidate: null } }),
+      } as Response;
+    });
+
+    renderWithProviders(
+      <StepLockGuard step="DP07">
+        <div>Unlocked DP07 Content</div>
+      </StepLockGuard>,
+      ['/student/agreements']
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Please complete DP01 — Offer Letter Acceptance before continuing.')
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Open Current Step/i })).toBeInTheDocument();
+    expect(screen.queryByText('Unlocked DP07 Content')).not.toBeInTheDocument();
   });
 });

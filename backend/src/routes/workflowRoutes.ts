@@ -44,9 +44,11 @@ import {
 } from '../services/pdfService.js';
 import { readPrivateFile, savePrivateFile } from '../services/storageService.js';
 import {
+  assertStudentStepUnlocked,
   assignWorkflowToCandidate,
   completeTaskByProcessCode,
   ensureDefaultDpWorkflow,
+  getStudentStepRoute,
   recalculateAndUnlockWorkflow,
 } from '../services/workflowEngineService.js';
 import { Errors } from '../utils/errors.js';
@@ -808,13 +810,29 @@ workflowRouter.post(
         updatedAt: now,
       });
 
-      await createNotification({
-        recipientUid: uid,
-        type: 'GENERAL',
-        title: 'Onboarding Correction Requested',
-        message: `HR requested a correction${target ? ` on ${target.processCode}` : ''}: ${remarks}`,
-        actionUrl: '/student/onboarding',
-      });
+      await Promise.all([
+        createNotification({
+          recipientUid: uid,
+          type: 'GENERAL',
+          title: 'Onboarding Correction Requested',
+          message: `HR requested a correction${target ? ` on ${target.processCode}` : ''}: ${remarks}`,
+          actionUrl: target ? getStudentStepRoute(target.processCode) : '/student/onboarding',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: uid,
+          eventKey: 'PENDING_TASK_REMINDER',
+          actionUrl: target ? getStudentStepRoute(target.processCode) : '/student/onboarding',
+          actionLabel: 'Complete Requested Correction',
+          idempotencyKey: `correction:${uid}:${target?.processCode || 'ALL'}:${now.slice(0, 16)}`,
+          variables: {
+            taskName: `${target ? target.processCode : 'Onboarding'} Correction Requested: ${remarks}`,
+          },
+          metaRows: [
+            { label: 'Stage', value: target ? `${target.processCode} — ${target.title}` : 'Onboarding' },
+            { label: 'HR Remarks', value: remarks },
+          ],
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: 'ONBOARDING_CORRECTION_REQUESTED',
@@ -1028,6 +1046,64 @@ workflowRouter.post(
   }
 );
 
+workflowRouter.get(
+  '/student/onboarding/access',
+  authenticate,
+  requireRole('STUDENT'),
+  requireSetupComplete,
+  async (req, res, next) => {
+    try {
+      const uid = req.auth!.uid;
+      const step = String(req.query.step || '').trim().toUpperCase();
+      if (!step) throw Errors.badRequest('step query parameter is required');
+
+      // Check if candidate is currently waiting on Admin (DP05 / DP10)
+      const assignSnap = await adminDb
+        .collection('workflowAssignments')
+        .where('candidateUid', '==', uid)
+        .where('status', '==', 'ACTIVE')
+        .limit(1)
+        .get();
+
+      if (!assignSnap.empty) {
+        const assignment = assignSnap.docs[0]!.data() as WorkflowAssignmentRecord;
+        const tasksSnap = await adminDb
+          .collection('candidateTasks')
+          .where('assignmentId', '==', assignment.id)
+          .orderBy('order', 'asc')
+          .get();
+        const tasks = tasksSnap.docs.map((d) => d.data() as CandidateTaskItem);
+        const currentTask = tasks.find((t) =>
+          ['ACTION_REQUIRED', 'IN_PROGRESS', 'NOT_STARTED', 'SUBMITTED', 'UNDER_REVIEW'].includes(
+            t.status
+          )
+        );
+        if (currentTask?.responsibleParty === 'ADMIN') {
+          sendSuccess(res, {
+            allowed: false,
+            waitingForAdmin: true,
+            currentStep: currentTask.processCode,
+            currentStepTitle: currentTask.title,
+            redirectRoute: getStudentStepRoute(currentTask.processCode),
+            message: 'Waiting for HR verification/approval.',
+          });
+          return;
+        }
+      }
+
+      if (step === 'DP01') {
+        sendSuccess(res, { allowed: true, waitingForAdmin: false, step: 'DP01' });
+        return;
+      }
+
+      await assertStudentStepUnlocked(uid, step);
+      sendSuccess(res, { allowed: true, waitingForAdmin: false, step });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 workflowRouter.post(
   '/student/onboarding/tasks/:taskId/submit',
   authenticate,
@@ -1043,12 +1119,10 @@ workflowRouter.post(
 
       const task = snap.data() as CandidateTaskItem;
       if (task.candidateUid !== uid) throw Errors.forbidden();
-      if (task.status === 'LOCKED') {
-        throw Errors.forbidden('Cannot submit a locked task.');
-      }
       if (task.responsibleParty === 'ADMIN') {
-        throw Errors.forbidden('Administrative approval tasks cannot be submitted by candidates.');
+        throw Errors.forbidden('Waiting for HR verification/approval. Administrative approval tasks cannot be submitted by candidates.');
       }
+      await assertStudentStepUnlocked(uid, task.processCode);
 
       // Enforce dedicated flows for DP01, DP04, DP06, DP07, DP09
       if (['OFFER_ACCEPTANCE', 'DOCUMENT_UPLOAD', 'AGREEMENT_SIGNATURE', 'DECLARATION'].includes(task.taskType)) {
@@ -1132,16 +1206,7 @@ workflowRouter.post(
 
       const candidate = candSnap.data() as CandidateRecord;
       const assignment = assignSnap.docs[0]!.data() as WorkflowAssignmentRecord;
-
-      const tasksSnap = await adminDb
-        .collection('candidateTasks')
-        .where('assignmentId', '==', assignment.id)
-        .get();
-      const tasks = tasksSnap.docs.map((d) => d.data() as CandidateTaskItem);
-      const dp09 = tasks.find((t) => t.processCode === 'DP09');
-      if (dp09 && dp09.status === 'LOCKED') {
-        throw Errors.forbidden('DP09 is locked until prerequisite tasks are completed.');
-      }
+      await assertStudentStepUnlocked(uid, 'DP09');
 
       const now = new Date().toISOString();
       const declId = crypto.randomUUID();

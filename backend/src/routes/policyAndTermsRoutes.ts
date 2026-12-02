@@ -14,7 +14,10 @@ import { authenticate, requireRole, requireSetupComplete } from '../middleware/a
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { computeSha256 } from '../services/pdfService.js';
-import { completeTaskByProcessCode } from '../services/workflowEngineService.js';
+import {
+  assertStudentStepUnlocked,
+  completeTaskByProcessCode,
+} from '../services/workflowEngineService.js';
 import { Errors } from '../utils/errors.js';
 import { sendSuccess } from '../utils/response.js';
 
@@ -267,28 +270,8 @@ policyRouter.post(
           ? 'DP08'
           : 'DP02';
 
-      // Verify workflow dependency state BEFORE persisting acceptance if candidate has an active assignment
-      const assignSnap = await adminDb
-        .collection('workflowAssignments')
-        .where('candidateUid', '==', uid)
-        .where('status', '==', 'ACTIVE')
-        .limit(1)
-        .get();
-      if (!assignSnap.empty) {
-        const assignmentId = assignSnap.docs[0]!.id;
-        const taskSnap = await adminDb
-          .collection('candidateTasks')
-          .where('assignmentId', '==', assignmentId)
-          .get();
-        const targetTask = taskSnap.docs
-          .map((d) => d.data() as { processCode: string; status: string })
-          .find((t) => t.processCode === targetDp);
-        if (targetTask && targetTask.status === 'LOCKED') {
-          throw Errors.forbidden(
-            `Task ${targetDp} is locked. Complete prerequisite tasks before proceeding.`
-          );
-        }
-      }
+      // Verify workflow dependency state BEFORE persisting acceptance
+      await assertStudentStepUnlocked(uid, targetDp);
 
       const record: PolicyAcceptanceRecord = {
         id: accId,

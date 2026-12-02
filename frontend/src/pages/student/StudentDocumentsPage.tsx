@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { CandidateDocumentRecord, DocumentRequirementRecord } from '@workdesk/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Download, FileCheck, Upload } from 'lucide-react';
+import { StepLockGuard } from '@/components/student/StepLockGuard';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -21,6 +22,14 @@ interface StudentDocItem {
 }
 
 export function StudentDocumentsPage() {
+  return (
+    <StepLockGuard step="DP04">
+      <StudentDocumentsContent />
+    </StepLockGuard>
+  );
+}
+
+function StudentDocumentsContent() {
   useAuth();
   const queryClient = useQueryClient();
   const [uploadingReqId, setUploadingReqId] = React.useState<string | null>(null);

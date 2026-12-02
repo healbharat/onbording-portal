@@ -300,6 +300,110 @@ export async function recalculateAndUnlockWorkflow(
   return { progressPercentage, currentProcessCode };
 }
 
+export function getStudentStepRoute(processCode: string): string {
+  switch (processCode) {
+    case 'DP01':
+      return '/student/offer-letter';
+    case 'DP04':
+      return '/student/documents';
+    case 'DP06':
+    case 'DP07':
+      return '/student/agreements';
+    default:
+      return '/student/onboarding';
+  }
+}
+
+export async function assertStudentStepUnlocked(
+  candidateUid: string,
+  processCode: string
+): Promise<{
+  assignment: WorkflowAssignmentRecord;
+  target: CandidateTaskItem;
+  tasks: CandidateTaskItem[];
+}> {
+  const assignSnap = await adminDb
+    .collection('workflowAssignments')
+    .where('candidateUid', '==', candidateUid)
+    .where('status', '==', 'ACTIVE')
+    .limit(1)
+    .get();
+
+  if (assignSnap.empty) {
+    throw Errors.stepLocked({
+      requestedStep: processCode,
+      requiredStep: 'DP01',
+      requiredStepTitle: 'Offer Letter Review & Acceptance',
+      currentStep: 'DP01',
+      currentStepTitle: 'Offer Letter Review & Acceptance',
+      redirectRoute: '/student/offer-letter',
+      message: 'Please complete DP01 — Offer Letter Acceptance before continuing.',
+    });
+  }
+
+  const assignment = assignSnap.docs[0]!.data() as WorkflowAssignmentRecord;
+  const tasksSnap = await adminDb
+    .collection('candidateTasks')
+    .where('assignmentId', '==', assignment.id)
+    .orderBy('order', 'asc')
+    .get();
+
+  const tasks = tasksSnap.docs.map((d) => d.data() as CandidateTaskItem);
+  const target = tasks.find((t) => t.processCode === processCode);
+  if (!target) {
+    throw Errors.notFound(`Onboarding step ${processCode} not found.`);
+  }
+
+  if (target.responsibleParty === 'ADMIN') {
+    throw Errors.forbidden('Waiting for HR verification/approval. Students cannot complete Admin-only steps.');
+  }
+
+  const currentTask =
+    tasks.find((t) =>
+      ['ACTION_REQUIRED', 'IN_PROGRESS', 'NOT_STARTED', 'SUBMITTED', 'UNDER_REVIEW'].includes(
+        t.status
+      )
+    ) || tasks[0];
+
+  if (target.status === 'LOCKED' || !areTaskDependenciesSatisfied(target, tasks)) {
+    const firstMissingDepCode = target.dependsOn?.find((dep) => {
+      const depTask = tasks.find((t) => t.processCode === dep);
+      return !depTask || !['COMPLETED', 'WAIVED'].includes(depTask.status);
+    });
+    const reqTask =
+      (firstMissingDepCode && tasks.find((t) => t.processCode === firstMissingDepCode)) ||
+      currentTask ||
+      target;
+
+    const activeStep = currentTask || reqTask;
+    throw Errors.stepLocked({
+      requestedStep: processCode,
+      requiredStep: activeStep.processCode,
+      requiredStepTitle: activeStep.title,
+      currentStep: activeStep.processCode,
+      currentStepTitle: activeStep.title,
+      redirectRoute: getStudentStepRoute(activeStep.processCode),
+      message: `Please complete ${activeStep.processCode} — ${activeStep.title} before continuing.`,
+    });
+  }
+
+  return { assignment, target, tasks };
+}
+
+export async function assertStudentStepUnlockedIfAssigned(
+  candidateUid: string,
+  processCode: string
+): Promise<void> {
+  const assignSnap = await adminDb
+    .collection('workflowAssignments')
+    .where('candidateUid', '==', candidateUid)
+    .where('status', '==', 'ACTIVE')
+    .limit(1)
+    .get();
+  if (assignSnap.empty) return;
+  await assertStudentStepUnlocked(candidateUid, processCode);
+}
+
 export async function completeTaskByProcessCode(params: {
   candidateUid: string;
   processCode: string;
@@ -333,9 +437,35 @@ export async function completeTaskByProcessCode(params: {
   if (!target) return null;
 
   if (target.status === 'LOCKED' || !areTaskDependenciesSatisfied(target, tasks)) {
-    throw Errors.forbidden(
-      `Task ${processCode} is locked. Complete prerequisite tasks before proceeding.`
-    );
+    const firstMissingDepCode = target.dependsOn?.find((dep) => {
+      const depTask = tasks.find((t) => t.processCode === dep);
+      return !depTask || !['COMPLETED', 'WAIVED'].includes(depTask.status);
+    });
+    const currentTask =
+      tasks.find((t) =>
+        ['ACTION_REQUIRED', 'IN_PROGRESS', 'NOT_STARTED', 'SUBMITTED', 'UNDER_REVIEW'].includes(
+          t.status
+        )
+      ) || tasks[0];
+    const reqTask =
+      (firstMissingDepCode && tasks.find((t) => t.processCode === firstMissingDepCode)) ||
+      currentTask ||
+      target;
+    const activeStep = currentTask || reqTask;
+    throw Errors.stepLocked({
+      requestedStep: processCode,
+      requiredStep: reqTask.processCode,
+      requiredStepTitle: reqTask.title,
+      currentStep: activeStep.processCode,
+      currentStepTitle: activeStep.title,
+      redirectRoute: getStudentStepRoute(activeStep.processCode),
+      message: `Please complete ${reqTask.processCode} — ${reqTask.title} before continuing.`,
+    });
+  }
+
+  // Idempotent if already completed
+  if (target.status === 'COMPLETED') {
+    return target;
   }
 
   const now = new Date().toISOString();

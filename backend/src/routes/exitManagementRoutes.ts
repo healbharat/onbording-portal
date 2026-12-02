@@ -15,7 +15,10 @@ import { authenticate, requireRole, requireSetupComplete } from '../middleware/a
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { getCompanySettings } from '../services/companySettingsService.js';
-import { createNotification } from '../services/notificationService.js';
+import {
+  createNotification,
+  sendCandidateEventEmailSafe,
+} from '../services/notificationService.js';
 import { generateExitAcknowledgementPdfBuffer } from '../services/pdfService.js';
 import { readPrivateFile, savePrivateFile } from '../services/storageService.js';
 import { Errors } from '../utils/errors.js';
@@ -241,13 +244,26 @@ exitManagementRouter.patch(
 
       await ref.set(updated);
 
-      await createNotification({
-        recipientUid: existing.candidateUid,
-        type: 'GENERAL',
-        title: 'Exit & Clearance Update',
-        message: `Your exit request status has been updated to ${nextStatus.replace(/_/g, ' ')}.`,
-        actionUrl: '/student/exit-request',
-      });
+      await Promise.all([
+        createNotification({
+          recipientUid: existing.candidateUid,
+          type: 'GENERAL',
+          title: 'Exit & Clearance Update',
+          message: `Your exit request status has been updated to ${nextStatus.replace(/_/g, ' ')}.`,
+          actionUrl: '/student/exit-request',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: existing.candidateUid,
+          eventKey: 'EXIT_CLEARANCE_UPDATE',
+          actionUrl: '/student/exit-request',
+          actionLabel: 'View Exit Status',
+          idempotencyKey: `exit_update:${id}:${nextStatus}:${now.slice(0, 16)}`,
+          metaRows: [
+            { label: 'Exit Status', value: nextStatus.replace(/_/g, ' ') },
+            ...(body.adminRemarks ? [{ label: 'HR Remarks', value: body.adminRemarks }] : []),
+          ],
+        }),
+      ]);
 
       await recordAuditLog({
         eventType: nextStatus === 'CLOSED' ? 'EXIT_COMPLETED' : 'EXIT_CLEARANCE_UPDATED',

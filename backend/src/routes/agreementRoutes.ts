@@ -23,7 +23,10 @@ import {
 } from '../services/notificationService.js';
 import { computeSha256, generateSignedAgreementPdfBuffer } from '../services/pdfService.js';
 import { readPrivateFile, savePrivateFile } from '../services/storageService.js';
-import { completeTaskByProcessCode } from '../services/workflowEngineService.js';
+import {
+  assertStudentStepUnlocked,
+  completeTaskByProcessCode,
+} from '../services/workflowEngineService.js';
 import { Errors } from '../utils/errors.js';
 import { sendSuccess } from '../utils/response.js';
 
@@ -369,6 +372,9 @@ agreementRouter.post(
           throw Errors.badRequest('All mandatory clauses must be acknowledged before signing.');
         }
       }
+
+      const requiredStep = agr.agreementType === 'NDA' ? 'DP06' : 'DP07';
+      await assertStudentStepUnlocked(uid, requiredStep);
 
       const candidate = candSnap.data() as CandidateRecord;
       const now = new Date().toISOString();

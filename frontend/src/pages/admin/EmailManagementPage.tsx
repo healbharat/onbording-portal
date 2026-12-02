@@ -42,6 +42,12 @@ interface PaginatedEmailLogs {
   totalPages: number;
 }
 
+interface NotificationSettingsState {
+  id: string;
+  enabledEvents: Record<string, boolean>;
+  updatedAt: string;
+}
+
 export function EmailManagementPage() {
   const queryClient = useQueryClient();
   const [selected, setSelected] = React.useState<EmailTemplateRecord | null>(null);
@@ -62,6 +68,21 @@ export function EmailManagementPage() {
     queryKey: ['admin-email-status'],
     queryFn: async () => (await apiRequest<EmailConfigStatus>('/admin/email-status')).data,
   });
+
+  const { data: notifSettings } = useQuery({
+    queryKey: ['admin-notification-settings'],
+    queryFn: async () =>
+      (await apiRequest<NotificationSettingsState>('/admin/notification-settings')).data,
+  });
+
+  const toggleEventSetting = async (eventKey: string, nextVal: boolean) => {
+    await apiRequest('/admin/notification-settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ enabledEvents: { [eventKey]: nextVal } }),
+    });
+    setFeedback(`Updated notification setting for ${eventKey}.`);
+    await queryClient.invalidateQueries({ queryKey: ['admin-notification-settings'] });
+  };
 
   const { data: templates, isLoading } = useQuery({
     queryKey: ['admin-email-templates'],
@@ -296,6 +317,30 @@ export function EmailManagementPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Admin Notification Event Settings */}
+      {notifSettings && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Admin Notification Event Settings</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+            {Object.entries(notifSettings.enabledEvents).map(([eventKey, enabled]) => (
+              <label
+                key={eventKey}
+                className="flex items-center justify-between rounded border border-[#E2E8F0] px-3 py-2"
+              >
+                <span className="font-mono text-[11px] text-[#0F172A]">{eventKey}</span>
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(e) => void toggleEventSetting(eventKey, e.target.checked)}
+                />
+              </label>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Email Delivery History with Search, Filters, Pagination, and Safe Retry */}
       <Card>

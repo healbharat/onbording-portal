@@ -368,6 +368,30 @@ offerRouter.post(
       const now = new Date().toISOString();
       await ref.update({ status: 'REVOKED', updatedAt: now });
 
+      await Promise.all([
+        createNotification({
+          recipientUid: offer.candidateUid,
+          type: 'GENERAL',
+          title: 'Offer Letter Revoked',
+          message: `Your offer letter (${offer.offerReferenceNumber}) has been revoked by HR. Please contact support if you have questions.`,
+          actionUrl: '/student/offer-letter',
+        }),
+        sendCandidateEventEmailSafe({
+          candidateUid: offer.candidateUid,
+          eventKey: 'PENDING_TASK_REMINDER',
+          actionUrl: '/student/offer-letter',
+          actionLabel: 'View Offer Status',
+          idempotencyKey: `offer_revoked:${id}:${now.slice(0, 10)}`,
+          variables: {
+            taskName: `Offer Letter Revoked (${offer.offerReferenceNumber})`,
+          },
+          metaRows: [
+            { label: 'Offer Reference', value: offer.offerReferenceNumber },
+            { label: 'Status', value: 'REVOKED' },
+          ],
+        }),
+      ]);
+
       await recordAuditLog({
         eventType: 'OFFER_REVOKED',
         actorUid: req.auth!.uid,
