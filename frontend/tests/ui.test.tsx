@@ -6,6 +6,7 @@ import { ProtectedRoute } from '../src/components/auth/RouteGuards';
 import { StepLockGuard } from '../src/components/student/StepLockGuard';
 import { AuthProvider } from '../src/context/AuthContext';
 import { CreateCandidatePage } from '../src/pages/admin/CreateCandidatePage';
+import { DocumentsVerificationPage } from '../src/pages/admin/DocumentsVerificationPage';
 import { OfferLettersPage } from '../src/pages/admin/OfferLettersPage';
 import { LoginPage } from '../src/pages/auth/LoginPage';
 import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
@@ -394,5 +395,107 @@ describe('Heal Bharat WorkDesk UI', () => {
         'No eligible candidates available. Students must complete their profiles before an Offer Letter can be created. Candidates with existing active offers are excluded.'
       )
     ).toBeInTheDocument();
+  });
+
+  it('filters Verification Queue properly by status, candidate, document type, and search on DocumentsVerificationPage', async () => {
+    mockAuth.currentUser = {
+      uid: 'admin-1',
+      email: 'admin@healbharatservices.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    const mockQueue = [
+      {
+        id: 'doc-1',
+        candidateUid: 'u1',
+        candidateId: 'HB-CAN-2026-000009',
+        candidateName: 'Vaibhav Sanjay More',
+        departmentName: 'Engineering',
+        batchName: 'Batch A',
+        title: 'Passport-Size Photograph',
+        documentType: 'PASSPORT_PHOTO',
+        status: 'VERIFIED',
+        currentVersion: 1,
+        uploadedAt: '2026-12-03T08:03:00.000Z',
+        updatedAt: '2026-12-03T08:05:00.000Z',
+      },
+      {
+        id: 'doc-2',
+        candidateUid: 'u1',
+        candidateId: 'HB-CAN-2026-000009',
+        candidateName: 'Vaibhav Sanjay More',
+        departmentName: 'Engineering',
+        batchName: 'Batch A',
+        title: 'Identity Proof (Masked Aadhaar / Accepted ID)',
+        documentType: 'IDENTITY_PROOF',
+        status: 'REUPLOAD_REQUIRED',
+        currentVersion: 1,
+        uploadedAt: '2026-12-03T08:06:00.000Z',
+        updatedAt: '2026-12-03T08:07:00.000Z',
+      },
+      {
+        id: 'doc-3',
+        candidateUid: 'u2',
+        candidateId: 'HB-CAN-2026-000003',
+        candidateName: 'Pragati Chauhan',
+        departmentName: 'Operations',
+        batchName: 'Batch B',
+        title: 'Passport-Size Photograph',
+        documentType: 'PASSPORT_PHOTO',
+        status: 'UPLOADED',
+        currentVersion: 1,
+        uploadedAt: '2026-12-03T09:00:00.000Z',
+        updatedAt: '2026-12-03T09:00:00.000Z',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/admin/documents/queue')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: mockQueue }),
+        } as Response;
+      }
+      if (url.includes('/admin/document-requirements')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [] }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: {} }),
+      } as Response;
+    });
+
+    renderWithProviders(<DocumentsVerificationPage />, ['/admin/documents']);
+
+    await waitFor(() => {
+      expect(screen.getByText('3 of 3')).toBeInTheDocument();
+    });
+
+    // Quick status pill: Pending Review (1)
+    fireEvent.click(screen.getByRole('button', { name: /Pending Review \(1\)/i }));
+    expect(screen.getByText('1 of 3')).toBeInTheDocument();
+    expect(screen.getByText('Pragati Chauhan (HB-CAN-2026-000003)')).toBeInTheDocument();
+    expect(screen.queryByText('Vaibhav Sanjay More (HB-CAN-2026-000009)')).not.toBeInTheDocument();
+
+    // Clear filters
+    fireEvent.click(screen.getByRole('button', { name: /Clear Filters/i }));
+    expect(screen.getByText('3 of 3')).toBeInTheDocument();
+
+    // Candidate dropdown filter
+    fireEvent.change(screen.getByLabelText('Filter by candidate'), { target: { value: 'u1' } });
+    expect(screen.getByText('2 of 3')).toBeInTheDocument();
+
+    // Document type dropdown filter
+    fireEvent.change(screen.getByLabelText('Filter by document type'), {
+      target: { value: 'Identity Proof (Masked Aadhaar / Accepted ID)' },
+    });
+    expect(screen.getByText('1 of 3')).toBeInTheDocument();
   });
 });
