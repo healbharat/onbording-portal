@@ -10,7 +10,6 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { apiRequest } from '@/lib/api';
-import { GoogleCalendarStatusCard } from './GoogleCalendarStatusCard';
 
 export function InterviewCalendarPage() {
   const { data: interviews, isLoading } = useQuery({
@@ -49,8 +48,6 @@ export function InterviewCalendarPage() {
           </Link>
         }
       />
-
-      <GoogleCalendarStatusCard />
 
       {isLoading ? (
         <Skeleton className="h-48 w-full" />

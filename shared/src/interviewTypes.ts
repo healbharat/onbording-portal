@@ -33,7 +33,7 @@ export interface InterviewRecord {
   startIso: string;
   endIso: string;
   interviewerName: string;
-  interviewerEmail: string;
+  interviewerEmail: string | null;
   additionalInstructions: string | null;
   internalNotes: string | null;
   googleCalendarEventId: string | null;

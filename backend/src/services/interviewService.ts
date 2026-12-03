@@ -87,11 +87,14 @@ export function computeInterviewWindow(
 }
 
 export async function checkInterviewerConflict(params: {
-  interviewerEmail: string;
+  interviewerEmail?: string | null;
   startIso: string;
   endIso: string;
   excludeDocId?: string;
 }): Promise<InterviewRecord | null> {
+  if (!params.interviewerEmail || !params.interviewerEmail.trim()) {
+    return null;
+  }
   const snap = await adminDb
     .collection('interviews')
     .where('interviewerEmail', '==', params.interviewerEmail.trim().toLowerCase())
@@ -200,7 +203,7 @@ export function buildInterviewEmailContent(
         ? `Interview Rescheduled | Heal Bharat Services LLP | ${interview.position}`
         : eventKey === 'INTERVIEW_REMINDER'
         ? `Interview Reminder | Heal Bharat Services LLP | ${interview.position}`
-        : `Interview Confirmation | Heal Bharat Services LLP | ${interview.position}`;
+        : 'Interview Confirmation | Heal Bharat Services LLP';
 
     const intro =
       eventKey === 'INTERVIEW_RESCHEDULED'
@@ -250,7 +253,7 @@ export function buildInterviewEmailContent(
         </ul>
       </div>
       <p style="margin:14px 0 0 0;padding:10px 12px;background-color:#EFF6FF;border:1px solid #BFDBFE;border-radius:6px;font-size:13px;color:#1E3A8A;">
-        <strong>No Heal Bharat WorkDesk login is required to attend this interview.</strong>
+        <strong>No WorkDesk account or login is required to attend this interview.</strong>
       </p>
     `;
 
@@ -278,7 +281,7 @@ export function buildInterviewEmailContent(
       '- Join from a quiet location.',
       '- Keep relevant academic/project information ready.',
       '',
-      'No Heal Bharat WorkDesk login is required to attend this interview.',
+      'No WorkDesk account or login is required to attend this interview.',
       '',
       'Heal Bharat Services LLP',
       'https://healbharatservices.com',

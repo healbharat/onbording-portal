@@ -1,8 +1,12 @@
 import * as React from 'react';
-import type { InterviewRecord, InterviewType } from '@workdesk/shared';
+import {
+  isValidGoogleMeetUrl,
+  type InterviewRecord,
+  type InterviewType,
+} from '@workdesk/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarPlus, CheckCircle2, Copy, ExternalLink, Video } from 'lucide-react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
@@ -10,16 +14,9 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import { apiRequest } from '@/lib/api';
-import { GoogleCalendarStatusCard, useGoogleCalendarStatus } from './GoogleCalendarStatusCard';
 
 export function ScheduleInterviewPage() {
   const queryClient = useQueryClient();
-  const [searchParams] = useSearchParams();
-  const { data: calStatus } = useGoogleCalendarStatus();
-
-  const calendarParam = searchParams.get('calendar');
-  const calendarMsg = searchParams.get('message');
-  const organizerParam = searchParams.get('organizer');
 
   const [form, setForm] = React.useState({
     candidateName: '',
@@ -35,6 +32,7 @@ export function ScheduleInterviewPage() {
     timeZone: 'Asia/Kolkata',
     interviewerName: '',
     interviewerEmail: '',
+    googleMeetLink: '',
     additionalInstructions: '',
     internalNotes: '',
   });
@@ -48,10 +46,20 @@ export function ScheduleInterviewPage() {
   } | null>(null);
   const [copied, setCopied] = React.useState(false);
 
+  const meetLinkValid =
+    !form.googleMeetLink.trim() || isValidGoogleMeetUrl(form.googleMeetLink.trim());
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
     setErrorMsg(null);
+    if (!isValidGoogleMeetUrl(form.googleMeetLink)) {
+      setErrorMsg(
+        'Please enter a valid HTTPS Google Meet link (e.g., https://meet.google.com/abc-defg-hij).'
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await apiRequest<{
@@ -64,6 +72,8 @@ export function ScheduleInterviewPage() {
           candidatePhone: form.candidatePhone || null,
           department: form.department || null,
           interviewRound: form.interviewRound || null,
+          interviewerEmail: form.interviewerEmail.trim() || null,
+          googleMeetLink: form.googleMeetLink.trim(),
           additionalInstructions: form.additionalInstructions || null,
           internalNotes: form.internalNotes || null,
           idempotencyKey: submissionKey,
@@ -86,13 +96,11 @@ export function ScheduleInterviewPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const isCalendarConnected = Boolean(calStatus?.connected);
-
   return (
     <div className="space-y-6">
       <PageHeader
         title="Schedule Interview"
-        description="Schedule an independent online interview with automatic Google Meet generation. No WorkDesk student account or login is required."
+        description="Schedule an independent online interview with a Google Meet link and send an automatic confirmation email. No WorkDesk account or login is required."
         breadcrumbs={[
           { label: 'Dashboard', to: '/admin/dashboard' },
           { label: 'Interview Management', to: '/admin/interviews' },
@@ -106,19 +114,6 @@ export function ScheduleInterviewPage() {
           </Link>
         }
       />
-
-      {calendarParam === 'connected' && (
-        <div className="rounded border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-          Google Calendar connected successfully{organizerParam ? ` (${organizerParam})` : ''}.
-        </div>
-      )}
-      {calendarParam === 'error' && (
-        <div className="rounded border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-[#DC2626]">
-          Google Calendar authorization failed: {calendarMsg || 'Unknown error'}
-        </div>
-      )}
-
-      <GoogleCalendarStatusCard />
 
       {errorMsg && (
         <div className="rounded border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-[#DC2626]">
@@ -325,14 +320,42 @@ export function ScheduleInterviewPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block font-medium text-[#0F172A]">Interviewer Email *</label>
+              <label className="mb-1 block font-medium text-[#0F172A]">
+                Interviewer Email (Optional)
+              </label>
               <Input
                 type="email"
-                required
                 value={form.interviewerEmail}
                 onChange={(e) => setForm((f) => ({ ...f, interviewerEmail: e.target.value }))}
                 placeholder="interviewer@healbharatservices.com"
               />
+            </div>
+
+            <div className="sm:col-span-2">
+              <div className="mb-1 flex items-center justify-between">
+                <label className="block font-medium text-[#0F172A]">Google Meet Link *</label>
+                <a
+                  href="https://meet.google.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Open Google Meet
+                </a>
+              </div>
+              <Input
+                type="url"
+                required
+                value={form.googleMeetLink}
+                onChange={(e) => setForm((f) => ({ ...f, googleMeetLink: e.target.value }))}
+                placeholder="https://meet.google.com/abc-defg-hij"
+              />
+              {!meetLinkValid && (
+                <p className="mt-1 text-[11px] text-[#DC2626]">
+                  Enter a valid HTTPS Google Meet URL (e.g., https://meet.google.com/abc-defg-hij).
+                </p>
+              )}
             </div>
 
             <div className="sm:col-span-2">
@@ -363,13 +386,9 @@ export function ScheduleInterviewPage() {
               <p className="text-[11px] text-[#64748B]">
                 No WorkDesk candidate account, password, or DP01–DP10 workflow will be created.
               </p>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={!isCalendarConnected || submitting}
-              >
+              <Button type="submit" variant="primary" disabled={submitting}>
                 <CalendarPlus className="h-4 w-4" />
-                {submitting ? 'Scheduling & Generating Meet...' : 'Assign Interview & Send Invitation'}
+                {submitting ? 'Scheduling & Queueing Email...' : 'Assign Interview & Send Invitation'}
               </Button>
             </div>
           </form>

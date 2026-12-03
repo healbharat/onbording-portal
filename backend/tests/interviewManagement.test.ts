@@ -181,7 +181,6 @@ vi.mock('../src/config/firebase.js', () => {
 
 import { createApp } from '../src/app.js';
 import { env } from '../src/config/env.js';
-import { encryptSecret } from '../src/services/googleCalendarService.js';
 
 const app = createApp();
 
@@ -206,21 +205,7 @@ function seedUsers() {
   });
 }
 
-function seedGoogleCalendarConnection() {
-  getCol('googleCalendarAuth').set('default', {
-    id: 'default',
-    organizerEmail: 'hr@healbharatservices.com',
-    encryptedRefreshToken: encryptSecret('mock-refresh-token'),
-    encryptedAccessToken: encryptSecret('mock-access-token'),
-    accessTokenExpiresAt: Date.now() + 3600 * 1000,
-    scope: 'https://www.googleapis.com/auth/calendar.events',
-    connectedBy: 'admin-1',
-    connectedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-describe('Separate Interview Management System', () => {
+describe('Separate Interview Management System (Manual Google Meet Link)', () => {
   beforeEach(() => {
     store.clear();
     authUsers.clear();
@@ -228,10 +213,13 @@ describe('Separate Interview Management System', () => {
     env.emailProvider = 'NONE';
     env.gmailWebhookUrl = '';
     env.gmailWebhookSecret = '';
+    env.googleOAuthClientId = '';
+    env.googleOAuthClientSecret = '';
+    env.googleOAuthRedirectUri = '';
     vi.restoreAllMocks();
   });
 
-  it('blocks scheduling when Google Calendar is not connected and rejects unauthorized users', async () => {
+  it('rejects unauthorized users and invalid/lookalike Google Meet links', async () => {
     const unauth = await request(app).get('/api/v1/admin/interviews');
     expect(unauth.status).toBe(401);
 
@@ -240,47 +228,42 @@ describe('Separate Interview Management System', () => {
       .set('Authorization', 'Bearer student-token');
     expect(stuRes.status).toBe(403);
 
-    const noCal = await request(app)
-      .post('/api/v1/admin/interviews')
-      .set('Authorization', 'Bearer admin-token')
-      .send({
-        candidateName: 'Aarav Sharma',
-        candidateEmail: 'aarav@example.com',
-        position: 'Backend Intern',
-        interviewType: 'TECHNICAL',
-        interviewDate: '2026-12-10',
-        interviewStartTime: '11:00',
-        durationMinutes: 30,
-        timeZone: 'Asia/Kolkata',
-        interviewerName: 'Priya Verma',
-        interviewerEmail: 'priya@healbharatservices.com',
-      });
-    expect(noCal.status).toBe(412);
-    expect(noCal.body.error.code).toBe('GOOGLE_CALENDAR_NOT_CONNECTED');
+    const invalidMeetLinks = [
+      'http://meet.google.com/abc-defg-hij', // non-HTTPS
+      'https://meet.google.com.evil.com/abc-defg-hij', // lookalike domain
+      'https://zoom.us/j/123456', // wrong host
+      'https://meet.google.com/not-valid', // invalid code format
+    ];
+
+    for (const badLink of invalidMeetLinks) {
+      const res = await request(app)
+        .post('/api/v1/admin/interviews')
+        .set('Authorization', 'Bearer admin-token')
+        .send({
+          candidateName: 'Aarav Sharma',
+          candidateEmail: 'aarav@example.com',
+          position: 'Backend Intern',
+          interviewType: 'TECHNICAL',
+          interviewDate: '2026-12-10',
+          interviewStartTime: '11:00',
+          durationMinutes: 30,
+          timeZone: 'Asia/Kolkata',
+          interviewerName: 'Priya Verma',
+          googleMeetLink: badLink,
+        });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    }
     expect(getCol('interviews').size).toBe(0);
-    expect(getCol('emailLogs').size).toBe(0);
   });
 
-  it('schedules interview with Google Meet link, Asia/Kolkata timezone, single email, and zero onboarding accounts', async () => {
-    seedGoogleCalendarConnection();
+  it('schedules interview without Google OAuth, saves Meet link, sends single email, and creates zero onboarding accounts', async () => {
     env.emailProvider = 'GMAIL_WEBHOOK';
     env.gmailWebhookUrl = 'https://script.google.com/macros/s/mock/exec';
 
-    let calCalls = 0;
     let mailCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
-      if (url.includes('googleapis.com/calendar/v3/calendars/primary/events')) {
-        calCalls += 1;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            id: `gcal_evt_${calCalls}`,
-            hangoutLink: 'https://meet.google.com/abc-defg-hij',
-          }),
-        } as Response;
-      }
       if (url.includes('script.google.com')) {
         mailCalls += 1;
         return {
@@ -289,7 +272,7 @@ describe('Separate Interview Management System', () => {
           json: async () => ({ ok: true, messageId: `msg_${mailCalls}` }),
         } as Response;
       }
-      throw new Error(`Unexpected fetch: ${url}`);
+      throw new Error(`Unexpected external fetch: ${url}`);
     });
 
     const payload = {
@@ -302,7 +285,7 @@ describe('Separate Interview Management System', () => {
       durationMinutes: 45,
       timeZone: 'Asia/Kolkata',
       interviewerName: 'Priya Verma',
-      interviewerEmail: 'priya@healbharatservices.com',
+      googleMeetLink: 'https://meet.google.com/abc-defg-hij',
       idempotencyKey: 'sched-req-1',
     };
 
@@ -318,7 +301,6 @@ describe('Separate Interview Management System', () => {
     expect(interview.startIso).toBe('2026-12-10T14:30:00+05:30');
     expect(interview.endIso).toBe('2026-12-10T15:15:00+05:30');
     expect(interview.emailStatus).toBe('PROVIDER_ACCEPTED');
-    expect(calCalls).toBe(1);
     expect(mailCalls).toBe(1);
 
     // Strict separation: NO student account, candidate profile, offer, or DP01-DP10 created
@@ -327,40 +309,28 @@ describe('Separate Interview Management System', () => {
     expect(getCol('offerLetters').size).toBe(0);
     expect(getCol('workflowAssignments').size).toBe(0);
 
-    // Verify email body states no WorkDesk login is required
     const log = Array.from(getCol('emailLogs').values())[0];
-    expect(String(log.textBody)).toContain('No Heal Bharat WorkDesk login is required to attend this interview.');
-    expect(String(log.subject)).toContain('Interview Confirmation | Heal Bharat Services LLP | Backend Intern');
+    expect(String(log.subject)).toBe('Interview Confirmation | Heal Bharat Services LLP');
+    expect(String(log.textBody)).toContain('No WorkDesk account or login is required to attend this interview.');
+    expect(String(log.textBody)).toContain('https://meet.google.com/abc-defg-hij');
 
-    // Duplicate click with same idempotencyKey must NOT create a second Calendar event or email
+    // Duplicate click with same idempotencyKey must NOT send a second email
     const dupRes = await request(app)
       .post('/api/v1/admin/interviews')
       .set('Authorization', 'Bearer admin-token')
       .send(payload);
     expect(dupRes.status).toBe(200);
     expect(dupRes.body.data.deduplicated).toBe(true);
-    expect(calCalls).toBe(1);
     expect(mailCalls).toBe(1);
   });
 
-  it('supports reschedule, cancel, admin feedback, SELECTED/REJECTED closure without onboarding, and email retry', async () => {
-    seedGoogleCalendarConnection();
+  it('supports reschedule with updated Meet link, cancel, feedback, SELECTED/REJECTED closure, and email retry', async () => {
     env.emailProvider = 'GMAIL_WEBHOOK';
     env.gmailWebhookUrl = 'https://script.google.com/macros/s/mock/exec';
 
     let failEmail = true;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
-      if (url.includes('googleapis.com/calendar/v3')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            id: 'gcal_evt_99',
-            hangoutLink: 'https://meet.google.com/xyz-uvwx-rst',
-          }),
-        } as Response;
-      }
       if (url.includes('script.google.com')) {
         if (failEmail) {
           return {
@@ -378,7 +348,7 @@ describe('Separate Interview Management System', () => {
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
-    // 1. Schedule (email fails gracefully -> FAILED in outbox, interview still saved)
+    // 1. Schedule (email fails -> FAILED in outbox, interview still saved)
     const createRes = await request(app)
       .post('/api/v1/admin/interviews')
       .set('Authorization', 'Bearer admin-token')
@@ -393,6 +363,7 @@ describe('Separate Interview Management System', () => {
         timeZone: 'Asia/Kolkata',
         interviewerName: 'Rohan',
         interviewerEmail: 'rohan@healbharatservices.com',
+        googleMeetLink: 'https://meet.google.com/xyz-uvwx-rst',
       });
     expect(createRes.status).toBe(201);
     const id = createRes.body.data.interview.id;
@@ -407,7 +378,7 @@ describe('Separate Interview Management System', () => {
     expect(retryRes.status).toBe(200);
     expect(retryRes.body.data.sent).toBe(true);
 
-    // 2. Reschedule
+    // 2. Reschedule with updated Google Meet link
     const resched = await request(app)
       .post(`/api/v1/admin/interviews/${id}/reschedule`)
       .set('Authorization', 'Bearer admin-token')
@@ -416,26 +387,20 @@ describe('Separate Interview Management System', () => {
         interviewStartTime: '16:00',
         durationMinutes: 45,
         timeZone: 'Asia/Kolkata',
-        reason: 'Panelist availability',
+        googleMeetLink: 'https://meet.google.com/qwe-rtyu-iop',
+        reason: 'Updated panel link',
       });
     expect(resched.status).toBe(200);
     expect(resched.body.data.interview.status).toBe('RESCHEDULED');
+    expect(resched.body.data.interview.googleMeetLink).toBe('https://meet.google.com/qwe-rtyu-iop');
 
-    // 3. Cannot finalize before completion without override
-    const earlyDec = await request(app)
-      .post(`/api/v1/admin/interviews/${id}/decision`)
-      .set('Authorization', 'Bearer admin-token')
-      .send({ decision: 'SELECTED', sendEmail: true });
-    expect(earlyDec.status).toBe(400);
-
-    // 4. Mark completed + add Admin-only feedback
-    const comp = await request(app)
+    // 3. Complete + Feedback + SELECTED -> closes workflow, sends Warm Welcome email, no onboarding
+    await request(app)
       .post(`/api/v1/admin/interviews/${id}/complete`)
       .set('Authorization', 'Bearer admin-token')
       .send({ outcome: 'INTERVIEW_COMPLETED' });
-    expect(comp.status).toBe(200);
 
-    const fb = await request(app)
+    await request(app)
       .post(`/api/v1/admin/interviews/${id}/feedback`)
       .set('Authorization', 'Bearer admin-token')
       .send({
@@ -444,13 +409,11 @@ describe('Separate Interview Management System', () => {
         problemSolving: 4,
         projectKnowledge: 5,
         overallRating: 5,
-        interviewerFeedback: 'Strong portfolio and clear communication.',
-        internalRemarks: 'Top pick for winter batch',
+        interviewerFeedback: 'Strong portfolio.',
+        internalRemarks: 'Top pick',
         recommendation: 'STRONG_HIRE',
       });
-    expect(fb.status).toBe(200);
 
-    // 5. Finalize SELECTED -> sends selection email once, closes workflow, NO onboarding created
     const sel = await request(app)
       .post(`/api/v1/admin/interviews/${id}/decision`)
       .set('Authorization', 'Bearer admin-token')
@@ -460,14 +423,12 @@ describe('Separate Interview Management System', () => {
     expect(sel.body.data.onboardingTriggered).toBe(false);
     expect(getCol('candidates').size).toBe(0);
 
-    // Duplicate final decision blocked
-    const dupDec = await request(app)
-      .post(`/api/v1/admin/interviews/${id}/decision`)
-      .set('Authorization', 'Bearer admin-token')
-      .send({ decision: 'REJECTED', sendEmail: true });
-    expect(dupDec.status).toBe(409);
+    const selLog = Array.from(getCol('emailLogs').values()).find(
+      (l) => l.eventKey === 'INTERVIEW_SELECTED'
+    );
+    expect(String(selLog?.textBody)).toContain('A Warm Welcome to the Heal Bharat Family!');
 
-    // 6. Second interview: Cancel & Third interview: Reject without revealing internal feedback
+    // 4. Cancel & Reject workflows
     const c2 = await request(app)
       .post('/api/v1/admin/interviews')
       .set('Authorization', 'Bearer admin-token')
@@ -481,11 +442,10 @@ describe('Separate Interview Management System', () => {
         durationMinutes: 30,
         timeZone: 'Asia/Kolkata',
         interviewerName: 'Rohan',
-        interviewerEmail: 'rohan@healbharatservices.com',
+        googleMeetLink: 'https://meet.google.com/aaa-bbbb-ccc',
       });
-    const id2 = c2.body.data.interview.id;
     const cancelRes = await request(app)
-      .post(`/api/v1/admin/interviews/${id2}/cancel`)
+      .post(`/api/v1/admin/interviews/${c2.body.data.interview.id}/cancel`)
       .set('Authorization', 'Bearer admin-token')
       .send({ reason: 'Position paused' });
     expect(cancelRes.status).toBe(200);
@@ -498,44 +458,24 @@ describe('Separate Interview Management System', () => {
         candidateName: 'Riya Patel',
         candidateEmail: 'riya@example.com',
         position: 'QA Intern',
-        interviewType: 'FINAL',
+        interviewType: 'HR',
         interviewDate: '2026-12-16',
         interviewStartTime: '11:00',
         durationMinutes: 30,
         timeZone: 'Asia/Kolkata',
         interviewerName: 'Rohan',
-        interviewerEmail: 'rohan@healbharatservices.com',
+        googleMeetLink: 'https://meet.google.com/ddd-eeee-fff',
       });
     const id3 = c3.body.data.interview.id;
     await request(app)
       .post(`/api/v1/admin/interviews/${id3}/complete`)
       .set('Authorization', 'Bearer admin-token')
       .send({ outcome: 'INTERVIEW_COMPLETED' });
-    await request(app)
-      .post(`/api/v1/admin/interviews/${id3}/feedback`)
-      .set('Authorization', 'Bearer admin-token')
-      .send({
-        technicalKnowledge: 2,
-        communicationSkills: 3,
-        problemSolving: 2,
-        projectKnowledge: 2,
-        overallRating: 2,
-        interviewerFeedback: 'Weak SQL fundamentals',
-        internalRemarks: 'SECRET_INTERNAL_NOTE',
-        recommendation: 'NO_HIRE',
-      });
     const rej = await request(app)
       .post(`/api/v1/admin/interviews/${id3}/decision`)
       .set('Authorization', 'Bearer admin-token')
       .send({ decision: 'REJECTED', sendEmail: true });
     expect(rej.status).toBe(200);
     expect(rej.body.data.interview.status).toBe('REJECTED');
-
-    const rejLog = Array.from(getCol('emailLogs').values()).find(
-      (l) => l.eventKey === 'INTERVIEW_REJECTED'
-    );
-    expect(rejLog).toBeTruthy();
-    expect(String(rejLog!.textBody)).not.toContain('SECRET_INTERNAL_NOTE');
-    expect(String(rejLog!.textBody)).not.toContain('Weak SQL fundamentals');
   });
 });

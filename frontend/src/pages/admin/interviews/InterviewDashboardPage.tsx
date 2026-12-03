@@ -37,7 +37,6 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Textarea } from '@/components/ui/Textarea';
 import { apiRequest } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
-import { GoogleCalendarStatusCard } from './GoogleCalendarStatusCard';
 
 interface InterviewDetailResponse {
   interview: InterviewRecord;
@@ -76,6 +75,7 @@ export function InterviewDashboardPage({
     interviewStartTime: '11:00',
     durationMinutes: 30,
     timeZone: 'Asia/Kolkata',
+    googleMeetLink: '',
     reason: '',
   });
   const [cancelTarget, setCancelTarget] = React.useState<InterviewRecord | null>(null);
@@ -353,8 +353,6 @@ export function InterviewDashboardPage({
         }
       />
 
-      <GoogleCalendarStatusCard />
-
       {feedbackMsg && (
         <div className="rounded border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
           {feedbackMsg}
@@ -524,6 +522,7 @@ export function InterviewDashboardPage({
                                     interviewStartTime: item.interviewStartTime,
                                     durationMinutes: item.durationMinutes,
                                     timeZone: item.timeZone || 'Asia/Kolkata',
+                                    googleMeetLink: item.googleMeetLink || '',
                                     reason: '',
                                   });
                                 }}
@@ -763,6 +762,16 @@ export function InterviewDashboardPage({
               <option value="45">45 min</option>
               <option value="60">60 min</option>
             </Select>
+          </div>
+          <div>
+            <label className="mb-1 block font-medium">Google Meet Link</label>
+            <Input
+              type="url"
+              required
+              value={rescheduleForm.googleMeetLink}
+              onChange={(e) => setRescheduleForm((f) => ({ ...f, googleMeetLink: e.target.value }))}
+              placeholder="https://meet.google.com/abc-defg-hij"
+            />
           </div>
           <Textarea
             placeholder="Reason for rescheduling (optional)"

@@ -500,46 +500,23 @@ describe('Heal Bharat WorkDesk UI', () => {
     expect(screen.getByText('1 of 3')).toBeInTheDocument();
   });
 
-  it('blocks scheduling and shows Connect Google Calendar when Google Calendar is not connected', async () => {
+  it('renders ScheduleInterviewPage with manual Google Meet Link, Open Google Meet link, and enabled submit without OAuth', () => {
     mockAuth.currentUser = {
       uid: 'admin-1',
       email: 'admin@healbharatservices.com',
       getIdToken: async () => 'mock-token',
     };
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes('/admin/interviews/google-calendar/status')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            success: true,
-            data: {
-              oauthConfigured: true,
-              connected: false,
-              organizerEmail: null,
-              connectedAt: null,
-              connectedBy: null,
-              scope: null,
-            },
-          }),
-        } as Response;
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ success: true, data: {} }),
-      } as Response;
-    });
-
     renderWithProviders(<ScheduleInterviewPage />, ['/admin/interviews/create']);
 
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Connect Google Calendar/i })).toBeInTheDocument();
-    });
+    expect(screen.getByPlaceholderText('https://meet.google.com/abc-defg-hij')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open Google Meet/i })).toHaveAttribute(
+      'href',
+      'https://meet.google.com'
+    );
+    expect(screen.queryByRole('button', { name: /Connect Google Calendar/i })).not.toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Assign Interview & Send Invitation/i })
-    ).toBeDisabled();
+    ).not.toBeDisabled();
   });
 });

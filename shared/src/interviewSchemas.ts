@@ -6,6 +6,27 @@ import {
 
 const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
 const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+const meetCodeRegex = /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/i;
+
+export function isValidGoogleMeetUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== 'https:') return false;
+    if (url.hostname.toLowerCase() !== 'meet.google.com') return false;
+    if (url.username || url.password || url.port) return false;
+    return meetCodeRegex.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export const googleMeetLinkSchema = z
+  .string()
+  .trim()
+  .refine(
+    isValidGoogleMeetUrl,
+    'Enter a valid HTTPS Google Meet link (e.g., https://meet.google.com/abc-defg-hij).'
+  );
 
 export const scheduleInterviewSchema = z.object({
   candidateName: z.string().trim().min(2, 'Candidate full name is required').max(120),
@@ -23,7 +44,15 @@ export const scheduleInterviewSchema = z.object({
     .refine((v) => [15, 30, 45, 60].includes(v), 'Duration must be 15, 30, 45, or 60 minutes'),
   timeZone: z.string().trim().min(2).max(60).default('Asia/Kolkata'),
   interviewerName: z.string().trim().min(2, 'Interviewer name is required').max(120),
-  interviewerEmail: z.string().trim().toLowerCase().email('Valid interviewer email is required'),
+  interviewerEmail: z
+    .union([
+      z.string().trim().toLowerCase().email('Valid interviewer email is required'),
+      z.literal(''),
+      z.null(),
+    ])
+    .optional()
+    .transform((v) => (v ? v : null)),
+  googleMeetLink: googleMeetLinkSchema,
   additionalInstructions: z.string().trim().max(2000).optional().nullable(),
   internalNotes: z.string().trim().max(2000).optional().nullable(),
   idempotencyKey: z.string().trim().max(120).optional(),
@@ -37,6 +66,7 @@ export const rescheduleInterviewSchema = z.object({
     .int()
     .refine((v) => [15, 30, 45, 60].includes(v), 'Duration must be 15, 30, 45, or 60 minutes'),
   timeZone: z.string().trim().min(2).max(60).default('Asia/Kolkata'),
+  googleMeetLink: googleMeetLinkSchema.optional(),
   reason: z.string().trim().max(500).optional().nullable(),
 });
 

@@ -21,23 +21,12 @@ import {
 } from '@workdesk/shared';
 import { Router } from 'express';
 import { z } from 'zod';
-import { env } from '../config/env.js';
 import { adminAuth, adminDb } from '../config/firebase.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { generateCandidateId } from '../services/candidateIdService.js';
 import { getPortalBaseUrl, sendWelcomeOnboardingEmail } from '../services/emailService.js';
-import {
-  buildGoogleCalendarAuthUrl,
-  cancelGoogleCalendarEvent,
-  createGoogleMeetEvent,
-  disconnectGoogleCalendar,
-  exchangeGoogleOAuthCode,
-  getGoogleCalendarConnectionStatus,
-  updateGoogleCalendarEvent,
-  verifyGoogleOAuthState,
-} from '../services/googleCalendarService.js';
 import {
   assertValidStatusTransition,
   buildInterviewEmailContent,
@@ -53,76 +42,8 @@ import { sendSuccess } from '../utils/response.js';
 
 export const interviewRouter = Router();
 
-// Google OAuth callback (browser redirect from Google; validated via HMAC-signed state)
-interviewRouter.get('/admin/interviews/google-calendar/callback', async (req, res) => {
-  const errorParam = String(req.query.error || '').trim();
-  const code = String(req.query.code || '').trim();
-  const state = String(req.query.state || '').trim();
-  const redirectBase = `${env.appBaseUrl.replace(/\/+$/, '')}/admin/interviews/create`;
-
-  if (errorParam) {
-    res.redirect(`${redirectBase}?calendar=error&message=${encodeURIComponent(errorParam)}`);
-    return;
-  }
-  if (!code || !state) {
-    res.redirect(`${redirectBase}?calendar=error&message=${encodeURIComponent('Missing OAuth code or state')}`);
-    return;
-  }
-
-  try {
-    const { uid } = verifyGoogleOAuthState(state);
-    const { organizerEmail } = await exchangeGoogleOAuthCode({ code, adminUid: uid });
-    await recordAuditLog({
-      eventType: 'GOOGLE_CALENDAR_CONNECTED',
-      actorUid: uid,
-      actorRole: 'ADMIN',
-      action: `Connected Google Calendar OAuth for ${organizerEmail}`,
-      requestId: req.requestId || crypto.randomUUID(),
-      metadata: { organizerEmail },
-    });
-    res.redirect(`${redirectBase}?calendar=connected&organizer=${encodeURIComponent(organizerEmail)}`);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Google Calendar authorization failed';
-    res.redirect(`${redirectBase}?calendar=error&message=${encodeURIComponent(msg)}`);
-  }
-});
-
-// Protect all other Interview Management routes with Admin RBAC
+// Protect all Interview Management routes with Admin RBAC
 interviewRouter.use('/admin/interviews', authenticate, requireRole('ADMIN'));
-
-interviewRouter.get('/admin/interviews/google-calendar/status', async (_req, res, next) => {
-  try {
-    const status = await getGoogleCalendarConnectionStatus();
-    sendSuccess(res, status);
-  } catch (err) {
-    next(err);
-  }
-});
-
-interviewRouter.get('/admin/interviews/google-calendar/auth-url', (req, res, next) => {
-  try {
-    const authUrl = buildGoogleCalendarAuthUrl(req.auth!.uid);
-    sendSuccess(res, { authUrl });
-  } catch (err) {
-    next(err);
-  }
-});
-
-interviewRouter.post('/admin/interviews/google-calendar/disconnect', async (req, res, next) => {
-  try {
-    await disconnectGoogleCalendar();
-    await recordAuditLog({
-      eventType: 'GOOGLE_CALENDAR_DISCONNECTED',
-      actorUid: req.auth!.uid,
-      actorRole: 'ADMIN',
-      action: 'Disconnected Google Calendar OAuth integration',
-      requestId: req.requestId,
-    });
-    sendSuccess(res, { disconnected: true });
-  } catch (err) {
-    next(err);
-  }
-});
 
 interviewRouter.get('/admin/interviews/dashboard', async (_req, res, next) => {
   try {
@@ -221,7 +142,9 @@ interviewRouter.post(
       const body = req.body as z.infer<typeof scheduleInterviewSchema>;
       const now = new Date().toISOString();
       const normalizedCandidateEmail = body.candidateEmail.trim().toLowerCase();
-      const normalizedInterviewerEmail = body.interviewerEmail.trim().toLowerCase();
+      const normalizedInterviewerEmail = body.interviewerEmail
+        ? body.interviewerEmail.trim().toLowerCase()
+        : null;
 
       // Prevent duplicate scheduling on repeated button clicks
       if (body.idempotencyKey) {
@@ -265,7 +188,7 @@ interviewRouter.post(
         );
       }
 
-      // Check interviewer calendar conflict
+      // Check interviewer conflict if interviewerEmail is provided
       const conflict = await checkInterviewerConflict({
         interviewerEmail: normalizedInterviewerEmail,
         startIso,
@@ -277,36 +200,9 @@ interviewRouter.post(
         );
       }
 
-      // Create Google Calendar Event + real Google Meet Link BEFORE saving or emailing
       const docId = crypto.randomUUID();
-      const conferenceRequestId = `hb-int-${docId}`;
       const interviewId = await generateInterviewId();
-
-      const calendarDesc = [
-        `Interview ID: ${interviewId}`,
-        `Candidate: ${body.candidateName} (${normalizedCandidateEmail})`,
-        `Position: ${body.position}`,
-        `Type: ${body.interviewType}${body.interviewRound ? ` (${body.interviewRound})` : ''}`,
-        `Interviewer: ${body.interviewerName} (${normalizedInterviewerEmail})`,
-        body.additionalInstructions ? `Instructions: ${body.additionalInstructions}` : '',
-        'No Heal Bharat WorkDesk login is required to attend this interview.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const calResult = await createGoogleMeetEvent({
-        interviewId,
-        summary: `Interview: ${body.candidateName} — ${body.position} (${interviewId})`,
-        description: calendarDesc,
-        startIso,
-        endIso,
-        timeZone: body.timeZone,
-        candidateEmail: normalizedCandidateEmail,
-        candidateName: body.candidateName,
-        interviewerEmail: normalizedInterviewerEmail,
-        interviewerName: body.interviewerName,
-        conferenceRequestId,
-      });
+      const normalizedMeetLink = body.googleMeetLink.trim();
 
       // Upsert independent interviewCandidates record (never touches onboarding candidates)
       const applicantKey = crypto
@@ -350,10 +246,10 @@ interviewRouter.post(
         interviewerEmail: normalizedInterviewerEmail,
         additionalInstructions: body.additionalInstructions || null,
         internalNotes: body.internalNotes || null,
-        googleCalendarEventId: calResult.calendarEventId,
-        googleMeetLink: calResult.meetLink,
-        googleOrganizerEmail: calResult.organizerEmail,
-        conferenceRequestId,
+        googleCalendarEventId: null,
+        googleMeetLink: normalizedMeetLink,
+        googleOrganizerEmail: null,
+        conferenceRequestId: null,
         status: 'SCHEDULED',
         finalResult: 'PENDING',
         emailStatus: 'QUEUED',
@@ -382,8 +278,7 @@ interviewRouter.post(
         description: `Scheduled ${body.interviewType} interview for ${displayDate} ${displayTime} with Meet link.`,
         actorUid: req.auth!.uid,
         metadata: {
-          calendarEventId: calResult.calendarEventId,
-          organizerEmail: calResult.organizerEmail,
+          googleMeetLink: normalizedMeetLink,
         },
       });
 
@@ -402,7 +297,7 @@ interviewRouter.post(
         metadata: {
           interviewDocId: docId,
           interviewId,
-          calendarEventId: calResult.calendarEventId,
+          googleMeetLink: normalizedMeetLink,
           emailSent: emailResult.sent,
         },
       });
@@ -527,15 +422,6 @@ interviewRouter.post(
         );
       }
 
-      if (existing.googleCalendarEventId) {
-        await updateGoogleCalendarEvent({
-          calendarEventId: existing.googleCalendarEventId,
-          startIso,
-          endIso,
-          timeZone: body.timeZone,
-        });
-      }
-
       const nextCount = (existing.rescheduleCount || 0) + 1;
       const now = new Date().toISOString();
       const updated: InterviewRecord = {
@@ -544,6 +430,7 @@ interviewRouter.post(
         interviewStartTime: body.interviewStartTime,
         durationMinutes: body.durationMinutes,
         timeZone: body.timeZone,
+        googleMeetLink: body.googleMeetLink ? body.googleMeetLink.trim() : existing.googleMeetLink,
         startIso,
         endIso,
         status: 'RESCHEDULED',
@@ -601,10 +488,6 @@ interviewRouter.post(
       }
       if (['SELECTED', 'REJECTED'].includes(existing.status)) {
         throw Errors.conflict(`Cannot cancel an interview already finalized as ${existing.status}.`);
-      }
-
-      if (existing.googleCalendarEventId) {
-        await cancelGoogleCalendarEvent(existing.googleCalendarEventId);
       }
 
       const now = new Date().toISOString();
