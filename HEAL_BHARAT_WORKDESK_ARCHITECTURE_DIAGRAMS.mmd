@@ -1,0 +1,265 @@
+%% ============================================================================
+%% HEAL BHARAT WORKDESK — COMPLETE MERMAID ARCHITECTURE DIAGRAM SUITE
+%% Source-verified against C:\onbording-portal (Read-Only Audit)
+%% ============================================================================
+
+%% ----------------------------------------------------------------------------
+%% 1. OVERALL SYSTEM ARCHITECTURE
+%% ----------------------------------------------------------------------------
+flowchart LR
+  subgraph Browsers["Client Browsers"]
+    SB["Student Browser"]
+    AB["Admin Browser"]
+    PB["Public QR Verifier"]
+  end
+
+  subgraph FirebaseEdge["Firebase (Hosting & Identity)"]
+    FH["Firebase Hosting\nheal-bharat-workdesk.web.app"]
+    FA["Firebase Authentication\n(ID Tokens + Custom Claims)"]
+  end
+
+  subgraph RenderAPI["Render Container (Node 22 + Express /api/v1)"]
+    MW["Helmet + CORS + RateLimit + Auth/RBAC"]
+    ENG["Workflow Engine (DP01-DP10)\n+ Onboarding Setup"]
+    PDF["pdf-lib Engine\n+ 6-Page Canva Template"]
+    SHARP["Sharp JPEG Sanitizer\n+ Magic-Byte / AV Check"]
+    MAIL["Email Outbox Dispatcher\n+ Reminder Service"]
+  end
+
+  subgraph DataLayer["Managed Persistence & Providers"]
+    FS[("Cloud Firestore\n(33 Collections, Admin SDK)")]
+    SUP[("Supabase Storage\n(workdesk-private)")]
+    EP["Email Provider\n(Apps Script / Brevo / Resend / SMTP)"]
+  end
+
+  SB & AB & PB -->|HTTPS| FH
+  SB & AB -->|Sign-In / Refresh| FA
+  SB & AB & PB -->|REST + Bearer Token| MW
+  MW --> ENG & PDF & SHARP & MAIL
+  ENG & MAIL -->|firebase-admin| FS
+  MW -->|verifyIdToken| FA
+  PDF & SHARP -->|Service Role Key| SUP
+  MAIL -->|HTTPS / SMTP| EP
+
+%% ----------------------------------------------------------------------------
+%% 2. FRONTEND ARCHITECTURE
+%% ----------------------------------------------------------------------------
+flowchart TB
+  App["App.tsx\nQueryClientProvider + AuthProvider + BrowserRouter"]
+
+  subgraph PublicAuth["Public & Auth"]
+    Landing["LandingRedirectPage (/)"]
+    Login["LoginPage (/admin/login, /student/login)"]
+    Reset["ForgotPassword & ResetPassword"]
+    QR["VerifyDocumentPage (/verify/document/:token)"]
+  end
+
+  subgraph StuSetup["Student Setup (ProtectedRoute: STUDENT)"]
+    SetupL["StudentSetupLayout"]
+    VEmail["VerifyEmailStepPage"]
+    ChgPwd["ChangePasswordStepPage"]
+    Wiz["ProfileWizardStepPage"]
+  end
+
+  subgraph StuPortal["Student Portal (STUDENT + requireSetupComplete)"]
+    StuL["StudentLayout (120s Notif Poll)"]
+    StuCore["Dashboard, Profile, Onboarding, OfferLetter,\nPolicies, Records, Notifications, Support, Exit, Settings"]
+    GDoc["StepLockGuard(DP04) -> StudentDocumentsPage"]
+    GAgr["StepLockGuard(DP06) -> StudentAgreementsPage"]
+  end
+
+  subgraph AdmPortal["Admin Portal (ProtectedRoute: ADMIN)"]
+    AdmL["AdminLayout (120s Notif Poll)"]
+    AdmCore["Dashboard, Candidates, Depts, Batches, SetupCenter,\nOffers, Workflows, Docs, Agreements, Policies,\nEmailMgmt, Tickets, Reminders, Vault, Reports, Exit, Ops"]
+  end
+
+  App --> PublicAuth & StuSetup & StuPortal & AdmPortal
+  SetupL --> VEmail & ChgPwd & Wiz
+  StuL --> StuCore & GDoc & GAgr
+  AdmL --> AdmCore
+
+%% ----------------------------------------------------------------------------
+%% 3. BACKEND ARCHITECTURE
+%% ----------------------------------------------------------------------------
+flowchart TB
+  In["HTTPS /api/v1/*"] --> Pipe["trust proxy -> requestId -> helmet -> cors -> json(1mb) -> rateLimit(300/15m)"]
+  Pipe --> Auth["authenticate(verifyIdToken, ACTIVE, Prod MFA) -> requireRole -> requireSetupComplete"]
+  Auth --> Val["Zod validateBody/Query + Multer Memory (50KB / 5MB / 10MB)"]
+  Val --> Routes["17 Route Modules\n(auth, adminCandidate, dept, batch, studentProfile, company,\ndashboard, setup, policy, offer, document, agreement,\nworkflow, exit, support, qr, recordsVault, email, reports)"]
+  Routes --> Services["11 Service Modules\n(workflowEngine, onboardingSetup, pdf, storage, email,\nnotification, audit, candidateId, companySettings, qr, reminder)"]
+  Services --> Ext["firebase-admin | Supabase Storage | Nodemailer / HTTPS Email"]
+
+%% ----------------------------------------------------------------------------
+%% 4. FIRESTORE DATA MODEL (LOGICAL NoSQL RELATIONSHIPS)
+%% ----------------------------------------------------------------------------
+erDiagram
+  users ||--|| candidates : "uid"
+  departments ||--o{ batches : "departmentId"
+  departments ||--o{ candidates : "departmentId"
+  batches ||--o{ candidates : "batchId"
+  candidates ||--o{ workflowAssignments : "candidateUid"
+  workflows ||--o{ workflowAssignments : "workflowId"
+  workflowAssignments ||--o{ candidateTasks : "assignmentId"
+  candidates ||--o| offerLocks : "candidateUid"
+  candidates ||--o{ offerLetters : "candidateUid"
+  offerLetters ||--o{ offerVersions : "offerId"
+  offerLetters ||--o| offerAcceptances : "offerId"
+  documentRequirements ||--o{ documents : "requirementId"
+  documents ||--o{ documentVersions : "documentId"
+  documents ||--o{ documentVerifications : "documentId"
+  agreementTemplates ||--o{ candidateAgreements : "templateId"
+  candidateAgreements ||--o| signatures : "agreementId"
+  policies ||--o{ policyAcceptances : "policyId"
+  policies ||--o{ termsAcceptances : "policyId"
+  candidates ||--o{ declarations : "candidateUid"
+  candidates ||--o{ onboardingApprovals : "candidateUid"
+  candidates ||--o{ exitRequests : "candidateUid"
+  candidates ||--o{ supportTickets : "requesterUid"
+  supportTickets ||--o{ ticketMessages : "ticketId"
+  candidates ||--o{ privacyRequests : "candidateUid"
+
+%% ----------------------------------------------------------------------------
+%% 5. STORAGE ARCHITECTURE (SUPABASE PRIVATE BUCKET)
+%% ----------------------------------------------------------------------------
+sequenceDiagram
+  autonumber
+  participant S as Student Browser
+  participant API as Express Backend
+  participant SH as Sharp Sanitizer
+  participant SB as Supabase (workdesk-private)
+  participant FS as Firestore
+
+  S->>S: Canvas compress JPEG <= 50 KB
+  S->>API: POST /student/documents/:reqId/upload
+  API->>API: Auth + DP04 Lock + Magic Bytes + EICAR
+  API->>SH: Decode <= 2000px + Resize 1400px + Strip EXIF
+  SH-->>API: Sanitized JPEG + SHA-256
+  API->>SB: PUT candidates/{uid}/documents/{reqId}/v{N}/...
+  API->>FS: Write documents + documentVersions + auditLogs
+  API-->>S: 201 Metadata
+
+%% ----------------------------------------------------------------------------
+%% 6. AUTHENTICATION & SETUP FLOW
+%% ----------------------------------------------------------------------------
+flowchart TD
+  Login["Firebase signInWithEmailAndPassword"] --> First["POST /auth/first-login"]
+  First --> Me["GET /auth/me (Hydrate user + setupStep)"]
+  Me --> CheckEmail{"emailVerified?"}
+  CheckEmail -->|No| Step1["/student/setup/verify-email\n+ POST /auth/sync-email-verification"]
+  CheckEmail -->|Yes| CheckPwd{"mustChangePassword?"}
+  CheckPwd -->|Yes| Step2["/student/setup/change-password\n+ POST /auth/complete-password-change"]
+  CheckPwd -->|No| CheckProf{"profileCompleted?"}
+  CheckProf -->|No| Step3["/student/setup/profile\n+ POST /student/profile/submit"]
+  CheckProf -->|Yes| Portal["/student/dashboard (Full Portal Unlocked)"]
+
+%% ----------------------------------------------------------------------------
+%% 7. CANDIDATE CREATION FLOW
+%% ----------------------------------------------------------------------------
+sequenceDiagram
+  autonumber
+  actor Admin
+  participant API as POST /admin/candidates
+  participant FA as Firebase Auth
+  participant FS as Firestore
+  participant EP as HTTPS Email Provider
+  actor Student
+
+  Admin->>API: Submit email, tempPassword, requirePasswordChange
+  API->>FA: createUser + setCustomUserClaims(STUDENT) + generatePasswordResetLink
+  API->>FS: Tx candidateCounters -> HB-CAN-YYYY-NNNNNN + Batch users/candidates/invitations
+  API->>FS: Write emailLogs (QUEUED, oobCode redacted) + notifications + auditLogs
+  API->>EP: Send STUDENT_ACCOUNT_INVITATION
+  EP-->>Student: Welcome Email (Candidate ID, Login URL, Reset Link)
+
+%% ----------------------------------------------------------------------------
+%% 8. DP01-DP10 WORKFLOW
+%% ----------------------------------------------------------------------------
+flowchart LR
+  Setup["Setup Center\n(8 Approved + Activated)"] -->|Offer Issued| Assign["Auto-Assign HB-DEFAULT-DP\n+ NDA & Internship Agreements"]
+  Assign --> DP01["DP01 Offer"] --> DP02["DP02 Guidelines"] --> DP03["DP03 Terms"] --> DP04["DP04 Docs Upload"]
+  DP04 --> DP05["DP05 Admin Verify"]
+  DP05 -->|Re-upload/Reject| DP04
+  DP05 -->|All Verified| DP06["DP06 NDA"] --> DP07["DP07 Internship"] --> DP08["DP08 Exit Policy"] --> DP09["DP09 Declaration"] --> DP10["DP10 HR Approval"]
+
+%% ----------------------------------------------------------------------------
+%% 9. ADMIN VS STUDENT SWIMLANE
+%% ----------------------------------------------------------------------------
+sequenceDiagram
+  actor Admin
+  participant Backend as WorkDesk Backend & Firestore
+  actor Student
+
+  Admin->>Backend: Provision Account + Activate Setup + Issue Offer
+  Backend-->>Student: Welcome & Offer Emails
+  Student->>Backend: Setup (Email, Password, Profile) -> DP01..DP04
+  Backend-->>Admin: Documents Submitted Notification
+  Admin->>Backend: DP05 Verify Mandatory Documents
+  Backend-->>Student: DP06 Unlocked Email
+  Student->>Backend: DP06 NDA -> DP07 Internship -> DP08 Exit Policy -> DP09 Declaration
+  Backend-->>Admin: Final Declaration Submitted Email
+  Admin->>Backend: DP10 Final HR Approval & Completion PDF
+  Backend-->>Student: Approval Email & Joining Confirmation
+
+%% ----------------------------------------------------------------------------
+%% 10. EMAIL & NOTIFICATION FLOW
+%% ----------------------------------------------------------------------------
+flowchart LR
+  Evt["Domain Event\n(Create, Issue, Verify, Approve)"] --> Check{"notificationSettings\nenabled?"}
+  Check -->|Yes| Render["Render Safe Template\n(Escape HTML + Redact oobCode)"]
+  Render --> Idem{"Idempotency Key\nin emailLogs?"}
+  Idem -->|New| Outbox["Write emailLogs (QUEUED)"]
+  Outbox --> Transport{"EMAIL_PROVIDER"}
+  Transport -->|HTTPS| Web["GMAIL_WEBHOOK / BREVO_API / RESEND"]
+  Transport -->|SMTP| Smtp["Nodemailer IPv4 (465 -> 587 fallback)"]
+  Web & Smtp -->|2xx| Accepted["PROVIDER_ACCEPTED"]
+  Web & Smtp -->|Err| Failed["FAILED (Retry Backoff < 5)"]
+
+%% ----------------------------------------------------------------------------
+%% 11. OFFER LETTER LIFECYCLE
+%% ----------------------------------------------------------------------------
+stateDiagram-v2
+  [*] --> DRAFT : Admin creates (Eligible Candidate + offerLocks Tx)
+  DRAFT --> ISSUED : Admin issues (Auto-assigns DP01-DP10 + Email)
+  ISSUED --> VIEWED : Student opens /student/offer-letter
+  ISSUED --> ACCEPTED : Student accepts (DP01 complete + Acceptance PDF)
+  VIEWED --> ACCEPTED : Student accepts
+  ISSUED --> DECLINED : Student declines
+  VIEWED --> DECLINED : Student declines
+  ISSUED --> ISSUED : Admin revises (vN+1 + Revision Reason + offerVersions snapshot)
+  ACCEPTED --> ISSUED : Admin revises (vN+1 + Fresh acceptance required)
+  DRAFT --> REVOKED : Admin revokes
+  ISSUED --> REVOKED : Admin revokes
+
+%% ----------------------------------------------------------------------------
+%% 12. SECURITY TRUST BOUNDARIES
+%% ----------------------------------------------------------------------------
+flowchart TB
+  Untrusted["Untrusted Browser / Webhook Caller"] -->|TLS| Edge["Firebase Hosting + Auth"]
+  Edge -->|Bearer ID Token| Guard["Backend Trust Boundary\nHelmet + CORS + RateLimit + verifyIdToken(checkRevoked=true)"]
+  Guard --> Enforce["RBAC + Prod Admin MFA + Setup Gate + DP Step Lock + Sharp EXIF Strip"]
+  Enforce -->|Admin SDK| FS[("Firestore (Client Writes Denied)")]
+  Enforce -->|Service Role Key| SB[("Supabase Private Bucket")]
+
+%% ----------------------------------------------------------------------------
+%% 13. PRODUCTION DEPLOYMENT
+%% ----------------------------------------------------------------------------
+flowchart LR
+  GH["GitHub (main)"] -->|Firebase CLI| FH["Firebase Hosting\nheal-bharat-workdesk.web.app"]
+  GH -->|Docker build| Render["Render Web Service\nheal-bharat-workdesk-backend.onrender.com"]
+  Users["Users"] --> FH
+  Users -->|Firebase Auth SDK| FA["Firebase Auth"]
+  Users -->|/api/v1| Render
+  Render --> FS[("Cloud Firestore")]
+  Render --> SB[("Supabase Storage")]
+  Render -->|Port 443| EP["HTTPS Email Provider"]
+
+%% ----------------------------------------------------------------------------
+%% 14. DATA FLOW DIAGRAMS (LEVEL 0 / 1 / 2 SUMMARY)
+%% ----------------------------------------------------------------------------
+flowchart TB
+  Admin["Admin"] -->|Manage & Approve| Sys(("WorkDesk /api/v1"))
+  Student["Student"] -->|Setup & DP01-DP09| Sys
+  Verifier["Public"] -->|QR Token| Sys
+  Sys <-->|Auth & State| DB[("Firestore")]
+  Sys <-->|Private Binaries| Store[("Supabase Storage")]
+  Sys -->|Outbox| Mail["HTTPS Email"]
