@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProtectedRoute } from '../src/components/auth/RouteGuards';
 import { StepLockGuard } from '../src/components/student/StepLockGuard';
 import { AuthProvider } from '../src/context/AuthContext';
 import { CreateCandidatePage } from '../src/pages/admin/CreateCandidatePage';
+import { OfferLettersPage } from '../src/pages/admin/OfferLettersPage';
 import { LoginPage } from '../src/pages/auth/LoginPage';
 import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
 
@@ -342,5 +343,56 @@ describe('Heal Bharat WorkDesk UI', () => {
     expect(
       screen.queryByText(/Create account invitation & password setup link/i)
     ).not.toBeInTheDocument();
+  });
+
+  it('renders OfferLettersPage with Eligible Candidates count and empty notice when count is 0', async () => {
+    mockAuth.currentUser = {
+      uid: 'admin-1',
+      email: 'admin@healbharatservices.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/admin/offer-letters/eligible-candidates')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { count: 0, candidates: [] } }),
+        } as Response;
+      }
+      if (url.includes('/admin/offer-letters')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [] }),
+        } as Response;
+      }
+      if (url.includes('/admin/batches')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [] }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: {} }),
+      } as Response;
+    });
+
+    renderWithProviders(<OfferLettersPage />, ['/admin/offer-letters']);
+    const createBtn = await screen.findByRole('button', { name: /Create Offer Draft/i });
+    fireEvent.click(createBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Eligible Candidates — 0/i)).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(
+        'No eligible candidates available. Students must complete their profiles before an Offer Letter can be created. Candidates with existing active offers are excluded.'
+      )
+    ).toBeInTheDocument();
   });
 });

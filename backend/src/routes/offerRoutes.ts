@@ -62,6 +62,86 @@ offerRouter.get(
   }
 );
 
+function evaluateCandidateOfferEligibility(
+  user: UserRecord | undefined,
+  candidate: CandidateRecord,
+  candidateOffers: OfferLetterData[]
+): { eligible: boolean; reason?: string } {
+  if (!user || user.accountStatus !== 'ACTIVE') {
+    return { eligible: false, reason: 'Candidate account is not active.' };
+  }
+  if (!user.profileCompleted || candidate.profileStatus !== 'COMPLETED') {
+    return {
+      eligible: false,
+      reason: 'Mandatory student profile must be completed and submitted before creating an offer.',
+    };
+  }
+  if (['DECLINED', 'WITHDRAWN', 'COMPLETED'].includes(candidate.onboardingStatus)) {
+    return {
+      eligible: false,
+      reason: `Candidate onboarding status is ${candidate.onboardingStatus} and is not eligible for a new offer.`,
+    };
+  }
+  const activeOffer = candidateOffers.find((o) =>
+    ['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status)
+  );
+  if (activeOffer) {
+    return {
+      eligible: false,
+      reason: `Candidate already has an active offer letter (${activeOffer.offerReferenceNumber}, ${activeOffer.status}).`,
+    };
+  }
+  return { eligible: true };
+}
+
+offerRouter.get(
+  '/admin/offer-letters/eligible-candidates',
+  authenticate,
+  requireRole('ADMIN'),
+  async (_req, res, next) => {
+    try {
+      const [usersSnap, candsSnap, offersSnap] = await Promise.all([
+        adminDb.collection('users').where('role', '==', 'STUDENT').get(),
+        adminDb.collection('candidates').get(),
+        adminDb.collection('offerLetters').get(),
+      ]);
+
+      const usersByUid = new Map(usersSnap.docs.map((d) => [d.id, d.data() as UserRecord]));
+      const offersByUid = new Map<string, OfferLetterData[]>();
+      for (const doc of offersSnap.docs) {
+        const o = doc.data() as OfferLetterData;
+        const list = offersByUid.get(o.candidateUid) || [];
+        list.push(o);
+        offersByUid.set(o.candidateUid, list);
+      }
+
+      const eligible = candsSnap.docs
+        .map((d) => d.data() as CandidateRecord)
+        .filter((cand) => {
+          const user = usersByUid.get(cand.uid);
+          const candOffers = offersByUid.get(cand.uid) || [];
+          return evaluateCandidateOfferEligibility(user, cand, candOffers).eligible;
+        })
+        .map((cand) => {
+          const user = usersByUid.get(cand.uid);
+          return {
+            uid: cand.uid,
+            candidateId: cand.candidateId,
+            displayName: formatCandidateDisplayName(cand),
+            email: user?.email || cand.personalInformation?.registeredEmail || '',
+            departmentName: cand.administrativeInformation?.departmentName || '',
+            batchName: cand.administrativeInformation?.batchName || '',
+          };
+        })
+        .sort((a, b) => a.candidateId.localeCompare(b.candidateId));
+
+      sendSuccess(res, { count: eligible.length, candidates: eligible });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 offerRouter.post(
   '/admin/offer-letters/deduplicate',
   authenticate,
@@ -143,17 +223,20 @@ offerRouter.post(
         throw Errors.notFound('Candidate not found');
       }
 
-      const activeOffer = existingOffersSnap.docs
-        .map((d) => d.data() as OfferLetterData)
-        .find((o) => ['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status));
-      if (activeOffer) {
-        throw Errors.conflict(
-          `Candidate already has an active offer letter (${activeOffer.offerReferenceNumber}, ${activeOffer.status}). Issue, revise, or revoke the existing offer instead of creating duplicates.`
-        );
-      }
-
       const user = userSnap.data() as UserRecord;
       const candidate = candSnap.data() as CandidateRecord;
+      const existingOffers = existingOffersSnap.docs.map((d) => d.data() as OfferLetterData);
+
+      const eligibility = evaluateCandidateOfferEligibility(user, candidate, existingOffers);
+      if (!eligibility.eligible) {
+        const isDuplicate = eligibility.reason?.includes('already has an active offer');
+        throw isDuplicate
+          ? Errors.conflict(
+              `${eligibility.reason} Issue, revise, or revoke the existing offer instead of creating duplicates.`
+            )
+          : Errors.badRequest(eligibility.reason || 'Candidate is not eligible for an offer letter.');
+      }
+
       const now = new Date().toISOString();
       const id = crypto.randomUUID();
       const refNum = `HB-OFR-${new Date().getUTCFullYear()}-${String(Date.now()).slice(-6)}`;
@@ -211,7 +294,36 @@ offerRouter.post(
       }
       offer.documentSha256 = sha256;
 
-      await adminDb.collection('offerLetters').doc(id).set(offer);
+      // Atomic transaction lock to prevent concurrent duplicate offer creation
+      const offerRef = adminDb.collection('offerLetters').doc(id);
+      const lockRef = adminDb.collection('offerLocks').doc(candidate.uid);
+      await adminDb.runTransaction(async (tx) => {
+        const lockSnap = await tx.get(lockRef);
+        if (lockSnap.exists) {
+          const lockData = lockSnap.data() as { active?: boolean; offerId?: string };
+          if (lockData.active && lockData.offerId) {
+            const lockedOfferSnap = await tx.get(
+              adminDb.collection('offerLetters').doc(lockData.offerId)
+            );
+            const lockedOffer = lockedOfferSnap.data() as OfferLetterData | undefined;
+            if (
+              lockedOffer &&
+              ['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(lockedOffer.status)
+            ) {
+              throw Errors.conflict(
+                `Candidate already has an active offer letter (${lockedOffer.offerReferenceNumber}, ${lockedOffer.status}).`
+              );
+            }
+          }
+        }
+        tx.set(lockRef, {
+          active: true,
+          offerId: id,
+          status: 'DRAFT',
+          updatedAt: now,
+        });
+        tx.set(offerRef, offer);
+      });
 
       await recordAuditLog({
         eventType: 'OFFER_CREATED',
@@ -288,6 +400,18 @@ offerRouter.post(
         throw Errors.badRequest(`Cannot issue offer from status ${offer.status}.`);
       }
 
+      const [userSnap, candSnap] = await Promise.all([
+        adminDb.collection('users').doc(offer.candidateUid).get(),
+        adminDb.collection('candidates').doc(offer.candidateUid).get(),
+      ]);
+      const user = userSnap.data() as UserRecord | undefined;
+      const candidate = candSnap.data() as CandidateRecord | undefined;
+      if (!user || user.accountStatus !== 'ACTIVE' || !user.profileCompleted || !candidate || candidate.profileStatus !== 'COMPLETED') {
+        throw Errors.badRequest(
+          'Cannot issue offer letter: candidate account must be active and mandatory student profile must be completed.'
+        );
+      }
+
       const autoAssignment = await autoAssignStandardOnboardingForCandidate({
         candidateUid: offer.candidateUid,
         actorUid: req.auth!.uid,
@@ -346,11 +470,15 @@ offerRouter.post(
   }
 );
 
+const reviseOfferSchema = createOfferSchema.partial().extend({
+  revisionReason: z.string().trim().min(5, 'Revision reason is required (minimum 5 characters).').max(1000),
+});
+
 offerRouter.post(
   '/admin/offer-letters/:id/revise',
   authenticate,
   requireRole('ADMIN'),
-  validateBody(createOfferSchema.partial()),
+  validateBody(reviseOfferSchema),
   async (req, res, next) => {
     try {
       const id = String(req.params.id);
@@ -358,12 +486,29 @@ offerRouter.post(
       const snap = await ref.get();
       if (!snap.exists) throw Errors.notFound('Offer letter not found');
       const existing = snap.data() as OfferLetterData;
+      const body = req.body as z.infer<typeof reviseOfferSchema>;
+      const { revisionReason, ...offerUpdates } = body;
 
       const now = new Date().toISOString();
       const nextVersion = existing.currentVersion + 1;
+
+      // Preserve immutable snapshot of previous version before updating
+      await adminDb
+        .collection('offerVersions')
+        .doc(`${id}_v${existing.currentVersion}`)
+        .set({
+          id: `${id}_v${existing.currentVersion}`,
+          offerId: id,
+          version: existing.currentVersion,
+          snapshot: existing,
+          archivedAt: now,
+          archivedBy: req.auth!.uid,
+          revisionReason,
+        });
+
       const revised: OfferLetterData = {
         ...existing,
-        ...(req.body as Partial<OfferLetterData>),
+        ...(offerUpdates as Partial<OfferLetterData>),
         currentVersion: nextVersion,
         status: 'ISSUED',
         issueDate: now.slice(0, 10),
@@ -413,9 +558,9 @@ offerRouter.post(
         actorUid: req.auth!.uid,
         actorRole: 'ADMIN',
         targetUid: existing.candidateUid,
-        action: `Issued revised offer ${revised.offerReferenceNumber} v${nextVersion}`,
+        action: `Issued revised offer ${revised.offerReferenceNumber} v${nextVersion}: ${revisionReason}`,
         requestId: req.requestId,
-        metadata: { offerId: id, version: nextVersion },
+        metadata: { offerId: id, version: nextVersion, revisionReason },
       });
 
       sendSuccess(res, revised);

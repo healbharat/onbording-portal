@@ -6,7 +6,7 @@ import {
   type OfferLetterData,
 } from '@workdesk/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Award, Ban, Download, Eye, Plus, RefreshCw, Send } from 'lucide-react';
+import { Award, Ban, Download, Eye, PenSquare, Plus, RefreshCw, Search, Send } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent } from '@/components/ui/Card';
@@ -30,6 +30,14 @@ export function OfferLettersPage() {
   const [creating, setCreating] = React.useState(false);
   const [actionBusyId, setActionBusyId] = React.useState<string | null>(null);
   const [deduplicating, setDeduplicating] = React.useState(false);
+  const [statusFilter, setStatusFilter] = React.useState<string>('ALL');
+  const [candidateSearch, setCandidateSearch] = React.useState('');
+  const [reviseOffer, setReviseOffer] = React.useState<OfferLetterData | null>(null);
+  const [revisionReason, setRevisionReason] = React.useState('');
+  const [reviseDesignation, setReviseDesignation] = React.useState('');
+  const [reviseStipend, setReviseStipend] = React.useState('');
+  const [reviseExpiry, setReviseExpiry] = React.useState('');
+  const [revising, setRevising] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
@@ -58,11 +66,35 @@ export function OfferLettersPage() {
     queryFn: async () => (await apiRequest<OfferLetterData[]>('/admin/offer-letters')).data,
   });
 
-  const { data: candidates } = useQuery({
-    queryKey: ['admin-candidates-brief'],
+  const { data: eligibleData } = useQuery({
+    queryKey: ['admin-eligible-candidates'],
     queryFn: async () =>
-      (await apiRequest<Array<{ uid: string; candidateId: string; displayName: string; email?: string }>>('/admin/candidates?limit=100')).data,
+      (
+        await apiRequest<{
+          count: number;
+          candidates: Array<{
+            uid: string;
+            candidateId: string;
+            displayName: string;
+            email?: string;
+            departmentName?: string;
+            batchName?: string;
+          }>;
+        }>('/admin/offer-letters/eligible-candidates')
+      ).data,
   });
+
+  const filteredEligibleCandidates = React.useMemo(() => {
+    const list = eligibleData?.candidates || [];
+    const q = candidateSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.candidateId.toLowerCase().includes(q) ||
+        c.displayName.toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q)
+    );
+  }, [eligibleData, candidateSearch]);
 
   const { data: selectedCandidateDetail } = useQuery({
     queryKey: ['admin-candidate-for-offer', form.candidateUid],
@@ -135,8 +167,13 @@ export function OfferLettersPage() {
         }),
       });
       setCreateOpen(false);
+      setForm((f) => ({ ...f, candidateUid: '' }));
+      setCandidateSearch('');
       setFeedback('6-page Canva Offer Letter draft created. Review the preview before issuing.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-eligible-candidates'] }),
+      ]);
       if (created.data) {
         await openPreviewModal(created.data);
       }
@@ -155,7 +192,10 @@ export function OfferLettersPage() {
     try {
       await apiRequest(`/admin/offer-letters/${id}/${action}`, { method: 'POST' });
       setFeedback(`Offer letter ${action}d.`);
-      await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-eligible-candidates'] }),
+      ]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : `Failed to ${action} offer`);
     } finally {
@@ -186,13 +226,52 @@ export function OfferLettersPage() {
       setFeedback(
         `Cleaned up duplicate offers: ${res.data.deletedDrafts} duplicate draft(s) removed, ${res.data.revokedDuplicates} duplicate issued offer(s) revoked.`
       );
-      await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-eligible-candidates'] }),
+      ]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to clean up duplicates');
     } finally {
       setDeduplicating(false);
     }
   };
+
+  const handleReviseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviseOffer || revising) return;
+    setRevising(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      await apiRequest(`/admin/offer-letters/${reviseOffer.id}/revise`, {
+        method: 'POST',
+        body: JSON.stringify({
+          revisionReason,
+          designation: reviseDesignation || reviseOffer.designation,
+          stipendAmount: reviseStipend ? Number(reviseStipend) : null,
+          expiryDate: reviseExpiry || reviseOffer.expiryDate,
+        }),
+      });
+      setFeedback(`Revised offer letter ${reviseOffer.offerReferenceNumber} issued cleanly.`);
+      setReviseOffer(null);
+      setRevisionReason('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-eligible-candidates'] }),
+      ]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to revise offer letter');
+    } finally {
+      setRevising(false);
+    }
+  };
+
+  const filteredOffers = React.useMemo(() => {
+    if (!offers) return [];
+    if (statusFilter === 'ALL') return offers;
+    return offers.filter((o) => o.status === statusFilter);
+  }, [offers, statusFilter]);
 
   const openPdf = async (id: string) => {
     const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${id}/pdf`);
@@ -239,16 +318,45 @@ export function OfferLettersPage() {
         </div>
       )}
 
+      {/* Status Filters */}
+      <div className="flex flex-wrap gap-1.5">
+        {(['ALL', 'DRAFT', 'ISSUED', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'REVOKED'] as const).map(
+          (st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                statusFilter === st
+                  ? 'border-[#10243B] bg-[#10243B] text-white'
+                  : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-slate-50'
+              }`}
+            >
+              {st === 'ALL' ? 'All' : st.charAt(0) + st.slice(1).toLowerCase()}
+              {offers ? (
+                <span className="ml-1.5 opacity-75">
+                  ({st === 'ALL' ? offers.length : offers.filter((o) => o.status === st).length})
+                </span>
+              ) : null}
+            </button>
+          )
+        )}
+      </div>
+
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
             <Skeleton className="h-48 w-full" />
-          ) : !offers || offers.length === 0 ? (
+          ) : filteredOffers.length === 0 ? (
             <div className="p-6">
               <EmptyState
                 icon={<Award className="h-7 w-7" />}
-                title="No offer letters created"
-                description="Create an offer letter draft for a candidate to begin DP01."
+                title={
+                  statusFilter === 'ALL'
+                    ? 'No offer letters created'
+                    : `No ${statusFilter.toLowerCase()} offer letters`
+                }
+                description="Create an offer letter draft for an eligible candidate to begin DP01."
               />
             </div>
           ) : (
@@ -266,7 +374,7 @@ export function OfferLettersPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0]">
-                  {offers.map((o) => (
+                  {filteredOffers.map((o) => (
                     <tr key={o.id} className="hover:bg-slate-50/60">
                       <td className="px-4 py-3 font-mono font-semibold text-[#0F172A]">
                         {o.offerReferenceNumber}
@@ -318,6 +426,22 @@ export function OfferLettersPage() {
                               Revoke
                             </Button>
                           )}
+                          {['ISSUED', 'VIEWED', 'ACCEPTED'].includes(o.status) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setReviseOffer(o);
+                                setReviseDesignation(o.designation);
+                                setReviseStipend(o.stipendAmount ? String(o.stipendAmount) : '');
+                                setReviseExpiry(o.expiryDate);
+                                setRevisionReason('');
+                              }}
+                            >
+                              <PenSquare className="h-3.5 w-3.5" />
+                              Revise
+                            </Button>
+                          )}
                           {o.status === 'ACCEPTED' && (
                             <span className="inline-flex items-center gap-1 text-[11px] text-[#16A34A]">
                               <RefreshCw className="h-3 w-3" />
@@ -342,20 +466,40 @@ export function OfferLettersPage() {
         className="max-h-[90vh] max-w-2xl overflow-y-auto"
       >
         <form onSubmit={(e) => void handleCreate(e)} className="grid gap-3 text-xs sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <label className="mb-1 block font-medium">Candidate *</label>
-            <Select
-              value={form.candidateUid}
-              onChange={(e) => setForm((f) => ({ ...f, candidateUid: e.target.value }))}
-              required
-            >
-              <option value="">Select Candidate</option>
-              {candidates?.map((c) => (
-                <option key={c.uid} value={c.uid}>
-                  {c.candidateId} — {c.displayName}
-                </option>
-              ))}
-            </Select>
+          <div className="sm:col-span-2 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="block font-medium text-[#0F172A]">
+                Eligible Candidates — {eligibleData?.count ?? 0} *
+              </label>
+              <div className="relative w-56">
+                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-[#64748B]" />
+                <Input
+                  placeholder="Search ID, name, or email..."
+                  value={candidateSearch}
+                  onChange={(e) => setCandidateSearch(e.target.value)}
+                  className="h-7 pl-8 text-xs"
+                />
+              </div>
+            </div>
+
+            {(eligibleData?.count ?? 0) === 0 ? (
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                No eligible candidates available. Students must complete their profiles before an Offer Letter can be created. Candidates with existing active offers are excluded.
+              </div>
+            ) : (
+              <Select
+                value={form.candidateUid}
+                onChange={(e) => setForm((f) => ({ ...f, candidateUid: e.target.value }))}
+                required
+              >
+                <option value="">Select Eligible Candidate</option>
+                {filteredEligibleCandidates.map((c) => (
+                  <option key={c.uid} value={c.uid}>
+                    {c.candidateId} — {c.displayName}
+                  </option>
+                ))}
+              </Select>
+            )}
           </div>
           {selectedCandidateDetail && (
             <div className="sm:col-span-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
@@ -518,7 +662,12 @@ export function OfferLettersPage() {
             <Button type="button" variant="outline" disabled={creating} onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="secondary" loading={creating} disabled={creating}>
+            <Button
+              type="submit"
+              variant="secondary"
+              loading={creating}
+              disabled={creating || (eligibleData?.count ?? 0) === 0}
+            >
               Generate &amp; Preview 6-Page Offer PDF
             </Button>
           </div>
@@ -577,6 +726,73 @@ export function OfferLettersPage() {
             </div>
           </div>
         </div>
+      </Dialog>
+
+      {/* Revise / Reissue Offer Modal */}
+      <Dialog
+        open={Boolean(reviseOffer)}
+        onClose={() => setReviseOffer(null)}
+        title={
+          reviseOffer
+            ? `Revise / Reissue Offer — ${reviseOffer.offerReferenceNumber} (${reviseOffer.candidateFullName})`
+            : 'Revise Offer Letter'
+        }
+        className="max-w-lg"
+      >
+        <form onSubmit={(e) => void handleReviseSubmit(e)} className="space-y-3 text-xs">
+          <p className="text-[#64748B]">
+            Revising creates version v{(reviseOffer?.currentVersion || 1) + 1} while preserving the previous version snapshot and audit history.
+          </p>
+          <div>
+            <label className="mb-1 block font-medium">Revision Reason *</label>
+            <Textarea
+              placeholder="Explain why this offer is being revised (minimum 5 characters)..."
+              value={revisionReason}
+              onChange={(e) => setRevisionReason(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-medium">Designation</label>
+            <Input
+              value={reviseDesignation}
+              onChange={(e) => setReviseDesignation(e.target.value)}
+              required
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-medium">Stipend Amount (INR)</label>
+              <Input
+                type="number"
+                value={reviseStipend}
+                onChange={(e) => setReviseStipend(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium">Expiry Date</label>
+              <Input
+                type="date"
+                value={reviseExpiry}
+                onChange={(e) => setReviseExpiry(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setReviseOffer(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="secondary"
+              loading={revising}
+              disabled={revising || revisionReason.trim().length < 5}
+            >
+              Issue Revised Offer
+            </Button>
+          </div>
+        </form>
       </Dialog>
     </div>
   );

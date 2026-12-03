@@ -442,4 +442,124 @@ describe('Strict DP01-DP10 Sequential Enforcement & Admin Action Emails', () => 
     expect(getCol('offerLetters').get('legacy-accepted')?.status).toBe('ACCEPTED');
     expect(getCol('offerLetters').has('legacy-draft')).toBe(false);
   });
+
+  it('enforces server-side eligible-candidates filtering, blocks incomplete profiles, and requires reason on revise', async () => {
+    const adminToken = seedAdmin();
+    // 1. Seed incomplete profile student -> MUST NOT appear in eligible-candidates and MUST be rejected on POST /admin/offer-letters
+    const now = new Date().toISOString();
+    authUsers.set('stu-inc', { uid: 'stu-inc', email: 'inc@example.com', emailVerified: true, disabled: false });
+    getCol('users').set('stu-inc', {
+      uid: 'stu-inc',
+      email: 'inc@example.com',
+      role: 'STUDENT',
+      accountStatus: 'ACTIVE',
+      profileCompleted: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    getCol('candidates').set('stu-inc', {
+      uid: 'stu-inc',
+      candidateId: 'HB-CAN-2026-0701',
+      profileStatus: 'IN_PROGRESS',
+      onboardingStatus: 'LOCKED',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // 2. Seed completed profile student -> MUST appear
+    seedStudent('stu-elig', 'HB-CAN-2026-0702');
+
+    // Approve & activate setup so offer issue works
+    for (const key of ['DP02', 'DP03', 'DP04', 'DP06', 'DP07', 'DP08', 'DP09', 'DP10']) {
+      await request(app)
+        .post(`/api/v1/admin/onboarding-setup/templates/${key}/approve`)
+        .set('Authorization', `Bearer ${adminToken}`);
+    }
+    await request(app)
+      .post('/api/v1/admin/onboarding-setup/activate')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    const elig1 = await request(app)
+      .get('/api/v1/admin/offer-letters/eligible-candidates')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(elig1.status).toBe(200);
+    expect(elig1.body.data.count).toBe(1);
+    expect(elig1.body.data.candidates[0].uid).toBe('stu-elig');
+
+    // Direct API call for incomplete profile -> 400
+    const incOffer = await request(app)
+      .post('/api/v1/admin/offer-letters')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        candidateUid: 'stu-inc',
+        designation: 'Product Intern',
+        departmentName: 'Product',
+        internshipType: 'STIPEND',
+        internshipMode: 'REMOTE',
+        reportingManager: 'Lead',
+        internshipStartDate: '2026-12-20',
+        internshipEndDate: '2027-03-20',
+        duration: '3 Months',
+        stipendType: 'PAID',
+        stipendAmount: 10000,
+        expiryDate: '2026-12-30',
+        authorizedSignatoryName: 'HR Head',
+        authorizedSignatoryDesignation: 'Director HR',
+      });
+    expect(incOffer.status).toBe(400);
+
+    // Create draft for eligible student -> immediately excluded from eligible-candidates
+    const draftRes = await request(app)
+      .post('/api/v1/admin/offer-letters')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        candidateUid: 'stu-elig',
+        designation: 'Product Intern',
+        departmentName: 'Product',
+        internshipType: 'STIPEND',
+        internshipMode: 'REMOTE',
+        reportingManager: 'Lead',
+        internshipStartDate: '2026-12-20',
+        internshipEndDate: '2027-03-20',
+        duration: '3 Months',
+        stipendType: 'PAID',
+        stipendAmount: 10000,
+        expiryDate: '2026-12-30',
+        authorizedSignatoryName: 'HR Head',
+        authorizedSignatoryDesignation: 'Director HR',
+      });
+    expect(draftRes.status).toBe(201);
+    const offerId = draftRes.body.data.id as string;
+
+    const elig2 = await request(app)
+      .get('/api/v1/admin/offer-letters/eligible-candidates')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(elig2.body.data.count).toBe(0);
+
+    // Issue offer -> still excluded from eligible-candidates, visible in history
+    const issueRes = await request(app)
+      .post(`/api/v1/admin/offer-letters/${offerId}/issue`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(issueRes.status).toBe(200);
+
+    const histRes = await request(app)
+      .get('/api/v1/admin/offer-letters')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(histRes.body.data.length).toBe(1);
+
+    // Revise without reason -> 400; with reason -> 200 and preserves v1 snapshot
+    const badRevise = await request(app)
+      .post(`/api/v1/admin/offer-letters/${offerId}/revise`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ designation: 'Senior Intern' });
+    expect(badRevise.status).toBe(400);
+
+    const goodRevise = await request(app)
+      .post(`/api/v1/admin/offer-letters/${offerId}/revise`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ designation: 'Senior Intern', revisionReason: 'Updated role title per manager request' });
+    expect(goodRevise.status).toBe(200);
+    expect(goodRevise.body.data.currentVersion).toBe(2);
+    expect(getCol('offerVersions').has(`${offerId}_v1`)).toBe(true);
+  });
 });
