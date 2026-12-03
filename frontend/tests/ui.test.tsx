@@ -8,6 +8,7 @@ import { AuthProvider } from '../src/context/AuthContext';
 import { CreateCandidatePage } from '../src/pages/admin/CreateCandidatePage';
 import { DocumentsVerificationPage } from '../src/pages/admin/DocumentsVerificationPage';
 import { OfferLettersPage } from '../src/pages/admin/OfferLettersPage';
+import { ScheduleInterviewPage } from '../src/pages/admin/interviews/ScheduleInterviewPage';
 import { LoginPage } from '../src/pages/auth/LoginPage';
 import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
 
@@ -497,5 +498,48 @@ describe('Heal Bharat WorkDesk UI', () => {
       target: { value: 'Identity Proof (Masked Aadhaar / Accepted ID)' },
     });
     expect(screen.getByText('1 of 3')).toBeInTheDocument();
+  });
+
+  it('blocks scheduling and shows Connect Google Calendar when Google Calendar is not connected', async () => {
+    mockAuth.currentUser = {
+      uid: 'admin-1',
+      email: 'admin@healbharatservices.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/admin/interviews/google-calendar/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              oauthConfigured: true,
+              connected: false,
+              organizerEmail: null,
+              connectedAt: null,
+              connectedBy: null,
+              scope: null,
+            },
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: {} }),
+      } as Response;
+    });
+
+    renderWithProviders(<ScheduleInterviewPage />, ['/admin/interviews/create']);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Connect Google Calendar/i })).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('button', { name: /Assign Interview & Send Invitation/i })
+    ).toBeDisabled();
   });
 });

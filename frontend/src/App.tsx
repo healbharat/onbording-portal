@@ -196,6 +196,26 @@ const SystemHealthPage = React.lazy(() =>
 const ProductionReadinessPage = React.lazy(() =>
   import('@/pages/admin/PrivacyAndOpsPages').then((m) => ({ default: m.ProductionReadinessPage }))
 );
+const InterviewDashboardPage = React.lazy(() =>
+  import('@/pages/admin/interviews/InterviewDashboardPage').then((m) => ({
+    default: m.InterviewDashboardPage,
+  }))
+);
+const ScheduleInterviewPage = React.lazy(() =>
+  import('@/pages/admin/interviews/ScheduleInterviewPage').then((m) => ({
+    default: m.ScheduleInterviewPage,
+  }))
+);
+const InterviewCalendarPage = React.lazy(() =>
+  import('@/pages/admin/interviews/InterviewCalendarPage').then((m) => ({
+    default: m.InterviewCalendarPage,
+  }))
+);
+const InterviewEmailHistoryPage = React.lazy(() =>
+  import('@/pages/admin/interviews/InterviewEmailHistoryPage').then((m) => ({
+    default: m.InterviewEmailHistoryPage,
+  }))
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -300,6 +320,14 @@ export function App() {
                   <Route path="system-settings" element={<SystemSettingsPage />} />
                   <Route path="system-health" element={<SystemHealthPage />} />
                   <Route path="readiness" element={<ProductionReadinessPage />} />
+
+                  {/* Independent Interview Management Module */}
+                  <Route path="interviews" element={<InterviewDashboardPage mode="dashboard" />} />
+                  <Route path="interviews/create" element={<ScheduleInterviewPage />} />
+                  <Route path="interviews/all" element={<InterviewDashboardPage mode="all" />} />
+                  <Route path="interviews/calendar" element={<InterviewCalendarPage />} />
+                  <Route path="interviews/results" element={<InterviewDashboardPage mode="results" />} />
+                  <Route path="interviews/emails" element={<InterviewEmailHistoryPage />} />
                 </Route>
               </Route>
 

@@ -7,6 +7,8 @@ import {
   BarChart3,
   Bell,
   Building2,
+  Calendar,
+  CalendarPlus,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -57,6 +59,17 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
       { to: '/admin/candidates/create', label: 'Create Candidate', icon: UserPlus },
       { to: '/admin/departments', label: 'Departments', icon: Building2 },
       { to: '/admin/batches', label: 'Batch Management', icon: Layers },
+    ],
+  },
+  {
+    label: 'INTERVIEW MANAGEMENT',
+    items: [
+      { to: '/admin/interviews', label: 'Interview Dashboard', icon: LayoutDashboard },
+      { to: '/admin/interviews/create', label: 'Schedule Interview', icon: CalendarPlus },
+      { to: '/admin/interviews/all', label: 'All Interviews', icon: Users },
+      { to: '/admin/interviews/calendar', label: 'Interview Calendar', icon: Calendar },
+      { to: '/admin/interviews/results', label: 'Interview Results', icon: Award },
+      { to: '/admin/interviews/emails', label: 'Interview Email History', icon: Mail },
     ],
   },
   {

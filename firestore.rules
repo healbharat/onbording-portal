@@ -197,6 +197,30 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Separate Interview Management System (Admin-only read, backend-only write; OAuth tokens backend-only)
+    match /interviewCandidates/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /interviews/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /interviewFeedback/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /interviewEvents/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /interviewCounters/{counterId} {
+      allow read, write: if false;
+    }
+    match /googleCalendarAuth/{docId} {
+      allow read, write: if false;
+    }
+
     // Default deny
     match /{document=**} {
       allow read, write: if false;

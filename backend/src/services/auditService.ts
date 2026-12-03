@@ -3,6 +3,7 @@ import type {
   AppRole,
   AuditEventType,
   AuditLogRecord,
+  InterviewAuditEventType,
   Phase2AuditEventType,
   Phase3AuditEventType,
 } from '@workdesk/shared';
@@ -36,7 +37,11 @@ function sanitizeMetadata(input: Record<string, unknown>): Record<string, unknow
 }
 
 export interface CreateAuditLogInput {
-  eventType: AuditEventType | Phase2AuditEventType | Phase3AuditEventType;
+  eventType:
+    | AuditEventType
+    | Phase2AuditEventType
+    | Phase3AuditEventType
+    | InterviewAuditEventType;
   actorUid: string;
   actorRole: AppRole | 'SYSTEM';
   targetUid?: string | null;

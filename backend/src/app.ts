@@ -15,6 +15,7 @@ import { departmentRouter } from './routes/departmentRoutes.js';
 import { documentRouter } from './routes/documentRoutes.js';
 import { emailAndReminderRouter } from './routes/emailAndReminderRoutes.js';
 import { exitManagementRouter } from './routes/exitManagementRoutes.js';
+import { interviewRouter } from './routes/interviewRoutes.js';
 import { offerRouter } from './routes/offerRoutes.js';
 import { onboardingSetupRouter } from './routes/onboardingSetupRoutes.js';
 import { policyRouter } from './routes/policyAndTermsRoutes.js';
@@ -90,6 +91,7 @@ export function createApp() {
   app.use('/api/v1', recordsVaultRouter);
   app.use('/api/v1', emailAndReminderRouter);
   app.use('/api/v1', exitManagementRouter);
+  app.use('/api/v1', interviewRouter);
   app.use('/api/v1', supportTicketRouter);
   app.use('/api/v1', reportsAndSystemRouter);
   app.use('/api/v1', companyRouter);

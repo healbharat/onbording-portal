@@ -66,6 +66,12 @@ export const env = {
 
   // Cloud Scheduler / Cron authentication secret
   schedulerSecret: process.env.SCHEDULER_SECRET || '',
+
+  // Google Calendar OAuth 2.0 (Interview Management Google Meet generation)
+  googleOAuthClientId: (process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
+  googleOAuthClientSecret: (process.env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim(),
+  googleOAuthRedirectUri: (process.env.GOOGLE_OAUTH_REDIRECT_URI || '').trim(),
+  googleTokenEncryptionKey: (process.env.GOOGLE_TOKEN_ENCRYPTION_KEY || '').trim(),
 };
 
 export function isEmailProviderConfigured(): boolean {
@@ -109,5 +115,13 @@ export function isStorageConfigured(): boolean {
       env.supabaseUrl &&
       env.supabaseServiceRoleKey &&
       env.supabaseStorageBucket
+  );
+}
+
+export function isGoogleCalendarOAuthConfigured(): boolean {
+  return Boolean(
+    env.googleOAuthClientId &&
+      env.googleOAuthClientSecret &&
+      env.googleOAuthRedirectUri
   );
 }

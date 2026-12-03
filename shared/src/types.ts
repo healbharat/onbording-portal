@@ -15,6 +15,7 @@ import type {
 } from './constants.js';
 import type { Phase2AuditEventType } from './phase2Constants.js';
 import type { Phase3AuditEventType } from './phase3Constants.js';
+import type { InterviewAuditEventType } from './interviewConstants.js';
 
 export interface UserRecord {
   uid: string;
@@ -202,7 +203,11 @@ export interface NotificationRecord {
 
 export interface AuditLogRecord {
   id: string;
-  eventType: AuditEventType | Phase2AuditEventType | Phase3AuditEventType;
+  eventType:
+    | AuditEventType
+    | Phase2AuditEventType
+    | Phase3AuditEventType
+    | InterviewAuditEventType;
   actorUid: string;
   actorRole: AppRole | 'SYSTEM';
   targetUid: string | null;
