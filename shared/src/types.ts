@@ -27,7 +27,11 @@ export interface UserRecord {
   firstLoginCompleted: boolean;
   mustChangePassword: boolean;
   profileCompleted: boolean;
-  permissions?: string[]; // Extensible granular permissions for Phase 2/3
+  permissions?: string[]; // Extensible granular permissions for Phase 2/3 & INTERVIEW_HR
+  isSuperAdmin?: boolean;
+  hrEmployeeId?: string;
+  fullName?: string;
+  designation?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

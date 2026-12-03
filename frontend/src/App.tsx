@@ -216,6 +216,17 @@ const InterviewEmailHistoryPage = React.lazy(() =>
     default: m.InterviewEmailHistoryPage,
   }))
 );
+const HrStaffManagementPage = React.lazy(() =>
+  import('@/pages/admin/HrStaffManagementPage').then((m) => ({
+    default: m.HrStaffManagementPage,
+  }))
+);
+const HrLayout = React.lazy(() =>
+  import('@/layouts/HrLayout').then((m) => ({ default: m.HrLayout }))
+);
+const HrProfilePage = React.lazy(() =>
+  import('@/pages/hr/HrProfilePage').then((m) => ({ default: m.HrProfilePage }))
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -245,6 +256,7 @@ export function App() {
               {/* Public Routes */}
               <Route path="/" element={<LandingRedirectPage />} />
               <Route path="/admin/login" element={<LoginPage mode="ADMIN" />} />
+              <Route path="/hr/login" element={<LoginPage mode="INTERVIEW_HR" />} />
               <Route path="/student/login" element={<LoginPage mode="STUDENT" />} />
               <Route path="/forgot-password" element={<ForgotPasswordPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
@@ -328,6 +340,39 @@ export function App() {
                   <Route path="interviews/calendar" element={<InterviewCalendarPage />} />
                   <Route path="interviews/results" element={<InterviewDashboardPage mode="results" />} />
                   <Route path="interviews/emails" element={<InterviewEmailHistoryPage />} />
+                  <Route path="hr-staff" element={<HrStaffManagementPage />} />
+                </Route>
+              </Route>
+
+              {/* HR Interview Staff Routes (Strictly Isolated Interview Management) */}
+              <Route element={<ProtectedRoute allowedRole="INTERVIEW_HR" />}>
+                <Route path="/hr" element={<HrLayout />}>
+                  <Route index element={<Navigate to="/hr/dashboard" replace />} />
+                  <Route
+                    path="dashboard"
+                    element={<InterviewDashboardPage mode="dashboard" basePath="/hr/interviews" />}
+                  />
+                  <Route
+                    path="interviews/create"
+                    element={<ScheduleInterviewPage basePath="/hr/interviews" />}
+                  />
+                  <Route
+                    path="interviews/all"
+                    element={<InterviewDashboardPage mode="all" basePath="/hr/interviews" />}
+                  />
+                  <Route
+                    path="interviews/calendar"
+                    element={<InterviewCalendarPage basePath="/hr/interviews" />}
+                  />
+                  <Route
+                    path="interviews/results"
+                    element={<InterviewDashboardPage mode="results" basePath="/hr/interviews" />}
+                  />
+                  <Route
+                    path="interviews/emails"
+                    element={<InterviewEmailHistoryPage basePath="/hr/interviews" />}
+                  />
+                  <Route path="profile" element={<HrProfilePage />} />
                 </Route>
               </Route>
 

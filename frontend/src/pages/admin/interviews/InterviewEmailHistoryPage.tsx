@@ -9,10 +9,18 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
 
-export function InterviewEmailHistoryPage() {
+export function InterviewEmailHistoryPage({
+  basePath = '/admin/interviews',
+}: {
+  basePath?: string;
+}) {
+  const { user } = useAuth();
+  const canRetry =
+    user?.role === 'ADMIN' || user?.permissions?.includes('interviews.email_resend');
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = React.useState('');
   const [eventFilter, setEventFilter] = React.useState('');
@@ -34,7 +42,7 @@ export function InterviewEmailHistoryPage() {
     setBusyId(id);
     setFeedback(null);
     try {
-      const res = await apiRequest<{ message: string }>(`/admin/email-logs/${id}/retry`, {
+      const res = await apiRequest<{ message: string }>(`/admin/interviews/email-logs/${id}/retry`, {
         method: 'POST',
       });
       setFeedback(res.data.message);
@@ -50,8 +58,10 @@ export function InterviewEmailHistoryPage() {
         title="Interview Email History"
         description="Delivery status and retry controls for Interview Invitation, Reschedule, Cancellation, Selection, Rejection, and On-Hold emails."
         breadcrumbs={[
-          { label: 'Dashboard', to: '/admin/dashboard' },
-          { label: 'Interview Management', to: '/admin/interviews' },
+          {
+            label: basePath === '/hr/interviews' ? 'Interview Dashboard' : 'Dashboard',
+            to: basePath === '/hr/interviews' ? '/hr/dashboard' : '/admin/dashboard',
+          },
           { label: 'Email History' },
         ]}
       />
@@ -136,7 +146,7 @@ export function InterviewEmailHistoryPage() {
                       {log.failureReason || log.providerReference || '—'}
                     </td>
                     <td className="px-3 py-2.5">
-                      {(log.status === 'FAILED' || log.status === 'QUEUED') && (
+                      {canRetry && (log.status === 'FAILED' || log.status === 'QUEUED') && (
                         <Button
                           size="sm"
                           variant="outline"

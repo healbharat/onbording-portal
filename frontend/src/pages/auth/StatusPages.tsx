@@ -12,6 +12,7 @@ export function LandingRedirectPage() {
 
   if (loading) return null;
   if (user?.role === 'ADMIN') return <Navigate to="/admin/dashboard" replace />;
+  if (user?.role === 'INTERVIEW_HR') return <Navigate to="/hr/dashboard" replace />;
   if (user?.role === 'STUDENT') return <Navigate to="/student/dashboard" replace />;
 
   return (
@@ -34,15 +35,20 @@ export function LandingRedirectPage() {
             Select your workspace portal to sign in. Accounts are provisioned by Heal Bharat Services LLP administrators.
           </p>
 
-          <div className="mt-6 grid gap-3 sm:grid-cols-2">
+          <div className="mt-6 grid gap-3 sm:grid-cols-3">
             <Link to="/student/login">
               <Button variant="secondary" className="w-full">
-                Candidate Portal Login
+                Candidate Portal
+              </Button>
+            </Link>
+            <Link to="/hr/login">
+              <Button variant="outline" className="w-full">
+                HR Interview Staff
               </Button>
             </Link>
             <Link to="/admin/login">
               <Button variant="outline" className="w-full">
-                Administrator Workspace
+                Administrator
               </Button>
             </Link>
           </div>

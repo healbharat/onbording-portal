@@ -4,7 +4,7 @@ import {
   type InterviewRecord,
   type InterviewType,
 } from '@workdesk/shared';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarPlus, CheckCircle2, Copy, ExternalLink, Video } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/Button';
@@ -15,8 +15,28 @@ import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import { apiRequest } from '@/lib/api';
 
-export function ScheduleInterviewPage() {
+export function ScheduleInterviewPage({
+  basePath = '/admin/interviews',
+}: {
+  basePath?: string;
+}) {
   const queryClient = useQueryClient();
+
+  const { data: hrInterviewers } = useQuery({
+    queryKey: ['admin-hr-interviewers'],
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            uid: string;
+            hrEmployeeId: string;
+            fullName: string;
+            email: string;
+            designation: string;
+          }>
+        >('/admin/interviews/hr-interviewers')
+      ).data,
+  });
 
   const [form, setForm] = React.useState({
     candidateName: '',
@@ -32,6 +52,7 @@ export function ScheduleInterviewPage() {
     timeZone: 'Asia/Kolkata',
     interviewerName: '',
     interviewerEmail: '',
+    assignedHrUid: '',
     googleMeetLink: '',
     additionalInstructions: '',
     internalNotes: '',
@@ -73,6 +94,7 @@ export function ScheduleInterviewPage() {
           department: form.department || null,
           interviewRound: form.interviewRound || null,
           interviewerEmail: form.interviewerEmail.trim() || null,
+          assignedHrUid: form.assignedHrUid || null,
           googleMeetLink: form.googleMeetLink.trim(),
           additionalInstructions: form.additionalInstructions || null,
           internalNotes: form.internalNotes || null,
@@ -102,12 +124,14 @@ export function ScheduleInterviewPage() {
         title="Schedule Interview"
         description="Schedule an independent online interview with a Google Meet link and send an automatic confirmation email. No WorkDesk account or login is required."
         breadcrumbs={[
-          { label: 'Dashboard', to: '/admin/dashboard' },
-          { label: 'Interview Management', to: '/admin/interviews' },
+          {
+            label: basePath === '/hr/interviews' ? 'Interview Dashboard' : 'Dashboard',
+            to: basePath === '/hr/interviews' ? '/hr/dashboard' : '/admin/dashboard',
+          },
           { label: 'Schedule Interview' },
         ]}
         actions={
-          <Link to="/admin/interviews">
+          <Link to={basePath === '/hr/interviews' ? '/hr/dashboard' : basePath}>
             <Button variant="outline" size="sm">
               View All Interviews
             </Button>
@@ -330,6 +354,34 @@ export function ScheduleInterviewPage() {
                 placeholder="interviewer@healbharatservices.com"
               />
             </div>
+
+            {hrInterviewers && hrInterviewers.length > 0 && (
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-medium text-[#0F172A]">
+                  Assign HR Staff Owner (Optional)
+                </label>
+                <Select
+                  value={form.assignedHrUid}
+                  onChange={(e) => {
+                    const uid = e.target.value;
+                    const match = hrInterviewers.find((h) => h.uid === uid);
+                    setForm((f) => ({
+                      ...f,
+                      assignedHrUid: uid,
+                      interviewerName: f.interviewerName || match?.fullName || '',
+                      interviewerEmail: f.interviewerEmail || match?.email || '',
+                    }));
+                  }}
+                >
+                  <option value="">Unassigned / General Interview</option>
+                  {hrInterviewers.map((h) => (
+                    <option key={h.uid} value={h.uid}>
+                      {h.hrEmployeeId} — {h.fullName} ({h.designation})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
 
             <div className="sm:col-span-2">
               <div className="mb-1 flex items-center justify-between">

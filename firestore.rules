@@ -10,6 +10,10 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.token.role == 'ADMIN';
     }
 
+    function isInterviewHr() {
+      return isAuthenticated() && request.auth.token.role == 'INTERVIEW_HR';
+    }
+
     function isOwner(uid) {
       return isAuthenticated() && request.auth.uid == uid;
     }
@@ -197,13 +201,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Separate Interview Management System (Admin-only read, backend-only write; OAuth tokens backend-only)
+    // Separate Interview Management System (Admin & Interview HR scoped read, backend-only write)
     match /interviewCandidates/{id} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || isInterviewHr();
       allow write: if false;
     }
     match /interviews/{id} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || isInterviewHr();
       allow write: if false;
     }
     match /interviewFeedback/{id} {
@@ -211,8 +215,15 @@ service cloud.firestore {
       allow write: if false;
     }
     match /interviewEvents/{id} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || isInterviewHr();
       allow write: if false;
+    }
+    match /hrStaff/{uid} {
+      allow read: if isAdmin() || isOwner(uid);
+      allow write: if false;
+    }
+    match /hrCounters/{counterId} {
+      allow read, write: if false;
     }
     match /interviewCounters/{counterId} {
       allow read, write: if false;

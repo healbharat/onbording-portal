@@ -24,8 +24,14 @@ function getSafePostLoginPath(candidatePath: string | null | undefined, role: Ap
   if (!candidatePath || !candidatePath.startsWith('/') || candidatePath.startsWith('//')) {
     return null;
   }
-  const requiredPrefix = role === 'ADMIN' ? '/admin/' : '/student/';
-  if (!candidatePath.startsWith(requiredPrefix) || candidatePath.startsWith('/student/login') || candidatePath.startsWith('/admin/login')) {
+  const requiredPrefix =
+    role === 'ADMIN' ? '/admin/' : role === 'INTERVIEW_HR' ? '/hr/' : '/student/';
+  if (
+    !candidatePath.startsWith(requiredPrefix) ||
+    candidatePath.startsWith('/student/login') ||
+    candidatePath.startsWith('/admin/login') ||
+    candidatePath.startsWith('/hr/login')
+  ) {
     return null;
   }
   return candidatePath;
@@ -41,6 +47,7 @@ export function LoginPage({ mode }: { mode: AppRole }) {
   const [authError, setAuthError] = React.useState<string | null>(null);
 
   const isAdmin = mode === 'ADMIN';
+  const isHr = mode === 'INTERVIEW_HR';
   const stateFrom = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
   const rawRedirect =
     stateFrom?.pathname
@@ -71,7 +78,9 @@ export function LoginPage({ mode }: { mode: AppRole }) {
         setAuthError(
           isAdmin
             ? 'This portal is restricted to company administrators.'
-            : 'Please use the Administrator Workspace login for admin accounts.'
+            : isHr
+            ? 'This portal is restricted to authorized HR Interview Staff.'
+            : 'Please use the Administrator or HR login for staff accounts.'
         );
         return;
       }
@@ -80,6 +89,8 @@ export function LoginPage({ mode }: { mode: AppRole }) {
 
       if (isAdmin) {
         navigate(getSafePostLoginPath(rawRedirect, 'ADMIN') || '/admin/dashboard', { replace: true });
+      } else if (isHr) {
+        navigate(getSafePostLoginPath(rawRedirect, 'INTERVIEW_HR') || '/hr/dashboard', { replace: true });
       } else {
         const step = session?.setupStep || res.data.setupStep;
         if (step === 'VERIFY_EMAIL') navigate('/student/setup/verify-email', { replace: true });
@@ -144,14 +155,24 @@ export function LoginPage({ mode }: { mode: AppRole }) {
             <div className="mt-14 max-w-md">
               <div className="inline-flex items-center gap-2 rounded border border-slate-700 bg-[#1B3657] px-2.5 py-1 text-xs font-medium text-slate-200">
                 <ShieldCheck className="h-3.5 w-3.5 text-blue-400" />
-                {isAdmin ? 'Enterprise Administration' : 'Candidate Onboarding Portal'}
+                {isAdmin
+                  ? 'Enterprise Administration'
+                  : isHr
+                  ? 'HR Interview Staff Workspace'
+                  : 'Candidate Onboarding Portal'}
               </div>
               <h1 className="mt-5 text-2xl font-semibold tracking-tight sm:text-3xl">
-                {isAdmin ? 'Administrator Workspace' : 'Welcome to Heal Bharat WorkDesk'}
+                {isAdmin
+                  ? 'Administrator Workspace'
+                  : isHr
+                  ? 'HR Interview Workspace'
+                  : 'Welcome to Heal Bharat WorkDesk'}
               </h1>
               <p className="mt-3 text-sm leading-relaxed text-slate-300">
                 {isAdmin
                   ? 'Securely manage candidate accounts, profiles and onboarding operations.'
+                  : isHr
+                  ? 'Sign in with your authorized Heal Bharat HR Interview Staff account.'
                   : 'Sign in using the credentials provided by your company administrator to complete your account setup and onboarding process.'}
               </p>
             </div>
@@ -171,7 +192,7 @@ export function LoginPage({ mode }: { mode: AppRole }) {
             <div className="mb-6">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#2563EB]">
                 <Lock className="h-3.5 w-3.5" />
-                {isAdmin ? 'Admin Sign In' : 'Candidate Sign In'}
+                {isAdmin ? 'Admin Sign In' : isHr ? 'HR Staff Sign In' : 'Candidate Sign In'}
               </div>
               <h2 className="mt-1.5 text-xl font-semibold text-[#0F172A]">
                 Sign in to your account

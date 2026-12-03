@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  INTERVIEW_PERMISSIONS,
   INTERVIEW_RECOMMENDATIONS,
   INTERVIEW_TYPES,
 } from './interviewConstants.js';
@@ -52,6 +53,7 @@ export const scheduleInterviewSchema = z.object({
     ])
     .optional()
     .transform((v) => (v ? v : null)),
+  assignedHrUid: z.string().trim().max(128).optional().nullable(),
   googleMeetLink: googleMeetLinkSchema,
   additionalInstructions: z.string().trim().max(2000).optional().nullable(),
   internalNotes: z.string().trim().max(2000).optional().nullable(),
@@ -106,4 +108,19 @@ export const createOnboardingFromInterviewSchema = z.object({
     .min(10, 'Temporary password must be at least 10 characters')
     .max(128),
   requirePasswordChange: z.boolean().default(true),
+});
+
+export const createHrStaffSchema = z.object({
+  fullName: z.string().trim().min(2, 'HR full name is required').max(120),
+  email: z.string().trim().toLowerCase().email('Valid official email is required'),
+  designation: z.string().trim().min(2, 'Designation is required').max(100),
+  permissions: z
+    .array(z.enum(INTERVIEW_PERMISSIONS))
+    .min(1, 'Select at least one interview permission'),
+});
+
+export const updateHrStaffSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  designation: z.string().trim().min(2).max(100).optional(),
+  permissions: z.array(z.enum(INTERVIEW_PERMISSIONS)).min(1).optional(),
 });

@@ -29,6 +29,7 @@ import {
   Shield,
   ShieldCheck,
   Sliders,
+  UserCheck,
   UserPlus,
   Users,
   UserX,
@@ -70,6 +71,7 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
       { to: '/admin/interviews/calendar', label: 'Interview Calendar', icon: Calendar },
       { to: '/admin/interviews/results', label: 'Interview Results', icon: Award },
       { to: '/admin/interviews/emails', label: 'Interview Email History', icon: Mail },
+      { to: '/admin/hr-staff', label: 'HR Staff Management', icon: UserCheck },
     ],
   },
   {

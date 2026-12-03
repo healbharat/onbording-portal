@@ -22,11 +22,12 @@ import {
 import { Router } from 'express';
 import { z } from 'zod';
 import { adminAuth, adminDb } from '../config/firebase.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import type { HrStaffRecord } from '@workdesk/shared';
+import { authenticate, requireInterviewPermission, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { generateCandidateId } from '../services/candidateIdService.js';
-import { getPortalBaseUrl, sendWelcomeOnboardingEmail } from '../services/emailService.js';
+import { getPortalBaseUrl, retryEmailLogById, sendWelcomeOnboardingEmail } from '../services/emailService.js';
 import {
   assertValidStatusTransition,
   buildInterviewEmailContent,
@@ -42,13 +43,53 @@ import { sendSuccess } from '../utils/response.js';
 
 export const interviewRouter = Router();
 
-// Protect all Interview Management routes with Admin RBAC
-interviewRouter.use('/admin/interviews', authenticate, requireRole('ADMIN'));
+// Protect all Interview Management routes with ADMIN or INTERVIEW_HR authentication
+interviewRouter.use('/admin/interviews', authenticate, requireRole('ADMIN', 'INTERVIEW_HR'));
 
-interviewRouter.get('/admin/interviews/dashboard', async (_req, res, next) => {
-  try {
-    const snap = await adminDb.collection('interviews').get();
-    const items = snap.docs.map((d) => d.data() as InterviewRecord);
+interviewRouter.get(
+  '/admin/interviews/hr-interviewers',
+  requireInterviewPermission('interviews.view'),
+  async (_req, res, next) => {
+    try {
+      const snap = await adminDb
+        .collection('hrStaff')
+        .where('accountStatus', '==', 'ACTIVE')
+        .get();
+      const items = snap.docs
+        .map((d) => d.data() as HrStaffRecord)
+        .map((s) => ({
+          uid: s.uid,
+          hrEmployeeId: s.hrEmployeeId,
+          fullName: s.fullName,
+          email: s.email,
+          designation: s.designation,
+        }))
+        .sort((a, b) => a.fullName.localeCompare(b.fullName));
+      sendSuccess(res, items);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+interviewRouter.get(
+  '/admin/interviews/dashboard',
+  requireInterviewPermission('interviews.view'),
+  async (req, res, next) => {
+    try {
+      const mineOnly = String(req.query.mineOnly || '').trim() === 'true';
+      const snap = await adminDb.collection('interviews').get();
+      let items = snap.docs.map((d) => d.data() as InterviewRecord);
+      if (mineOnly) {
+        const uid = req.auth!.uid;
+        const email = req.auth!.email.toLowerCase();
+        items = items.filter(
+          (i) =>
+            i.assignedHrUid === uid ||
+            i.createdBy === uid ||
+            (i.interviewerEmail && i.interviewerEmail.toLowerCase() === email)
+        );
+      }
 
     // Compute "today" in Asia/Kolkata (YYYY-MM-DD)
     const todayIst = new Intl.DateTimeFormat('en-CA', {
@@ -87,7 +128,10 @@ interviewRouter.get('/admin/interviews/dashboard', async (_req, res, next) => {
   }
 });
 
-interviewRouter.get('/admin/interviews/email-logs', async (req, res, next) => {
+interviewRouter.get(
+  '/admin/interviews/email-logs',
+  requireInterviewPermission('interviews.email_history.view'),
+  async (req, res, next) => {
   try {
     const statusFilter = String(req.query.status || '').trim();
     const eventFilter = String(req.query.eventKey || '').trim();
@@ -106,15 +150,51 @@ interviewRouter.get('/admin/interviews/email-logs', async (req, res, next) => {
   }
 });
 
-interviewRouter.get('/admin/interviews', async (req, res, next) => {
-  try {
-    const status = String(req.query.status || '').trim();
-    const result = String(req.query.result || '').trim();
-    const search = String(req.query.search || '').trim().toLowerCase();
-    const date = String(req.query.date || '').trim();
+interviewRouter.post(
+  '/admin/interviews/email-logs/:logId/retry',
+  requireInterviewPermission('interviews.email_resend'),
+  async (req, res, next) => {
+    try {
+      const logId = String(req.params.logId);
+      const logSnap = await adminDb.collection('emailLogs').doc(logId).get();
+      if (!logSnap.exists) throw Errors.notFound('Email log not found');
+      const log = logSnap.data() as EmailDeliveryLogRecord;
+      const eventSet = new Set<string>(INTERVIEW_EMAIL_EVENTS);
+      if (!eventSet.has(log.eventKey)) {
+        throw Errors.forbidden('Can only retry Interview Management email logs from this endpoint.');
+      }
+      const result = await retryEmailLogById(logId);
+      sendSuccess(res, result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
-    const snap = await adminDb.collection('interviews').get();
-    let items = snap.docs.map((d) => d.data() as InterviewRecord);
+interviewRouter.get(
+  '/admin/interviews',
+  requireInterviewPermission('interviews.view'),
+  async (req, res, next) => {
+    try {
+      const status = String(req.query.status || '').trim();
+      const result = String(req.query.result || '').trim();
+      const search = String(req.query.search || '').trim().toLowerCase();
+      const date = String(req.query.date || '').trim();
+      const mineOnly = String(req.query.mineOnly || '').trim() === 'true';
+
+      const snap = await adminDb.collection('interviews').get();
+      let items = snap.docs.map((d) => d.data() as InterviewRecord);
+
+      if (mineOnly) {
+        const uid = req.auth!.uid;
+        const email = req.auth!.email.toLowerCase();
+        items = items.filter(
+          (i) =>
+            i.assignedHrUid === uid ||
+            i.createdBy === uid ||
+            (i.interviewerEmail && i.interviewerEmail.toLowerCase() === email)
+        );
+      }
 
     if (status) items = items.filter((i) => i.status === status);
     if (result) items = items.filter((i) => i.finalResult === result);
@@ -136,6 +216,7 @@ interviewRouter.get('/admin/interviews', async (req, res, next) => {
 
 interviewRouter.post(
   '/admin/interviews',
+  requireInterviewPermission('interviews.create'),
   validateBody(scheduleInterviewSchema),
   async (req, res, next) => {
     try {
@@ -225,6 +306,14 @@ interviewRouter.post(
       };
       await applicantRef.set(applicantRecord);
 
+      let assignedHrName: string | null = null;
+      if (body.assignedHrUid) {
+        const hrSnap = await adminDb.collection('hrStaff').doc(body.assignedHrUid).get();
+        if (hrSnap.exists) {
+          assignedHrName = (hrSnap.data() as HrStaffRecord).fullName;
+        }
+      }
+
       const interviewRecord: InterviewRecord = {
         id: docId,
         interviewId,
@@ -244,6 +333,8 @@ interviewRouter.post(
         endIso,
         interviewerName: body.interviewerName,
         interviewerEmail: normalizedInterviewerEmail,
+        assignedHrUid: body.assignedHrUid || null,
+        assignedHrName,
         additionalInstructions: body.additionalInstructions || null,
         internalNotes: body.internalNotes || null,
         googleCalendarEventId: null,
@@ -317,38 +408,69 @@ interviewRouter.post(
   }
 );
 
-interviewRouter.get('/admin/interviews/:id', async (req, res, next) => {
-  try {
-    const id = String(req.params.id);
-    const snap = await adminDb.collection('interviews').doc(id).get();
-    if (!snap.exists) throw Errors.notFound('Interview not found');
-    const interview = snap.data() as InterviewRecord;
+interviewRouter.get(
+  '/admin/interviews/:id',
+  requireInterviewPermission('interviews.view'),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const snap = await adminDb.collection('interviews').doc(id).get();
+      if (!snap.exists) throw Errors.notFound('Interview not found');
+      const rawInterview = snap.data() as InterviewRecord;
 
-    const [feedbackSnap, eventsSnap, emailSnap] = await Promise.all([
-      adminDb.collection('interviewFeedback').doc(id).get(),
-      adminDb.collection('interviewEvents').where('interviewDocId', '==', id).get(),
-      adminDb.collection('emailLogs').where('candidateId', '==', interview.interviewId).get(),
-    ]);
+      const isAdmin = req.auth!.role === 'ADMIN';
+      const perms = new Set(req.auth!.user.permissions || []);
+      const isAssignedHr =
+        rawInterview.assignedHrUid === req.auth!.uid ||
+        (rawInterview.interviewerEmail &&
+          rawInterview.interviewerEmail.toLowerCase() === req.auth!.email.toLowerCase());
+      const canViewFeedback =
+        isAdmin ||
+        perms.has('interviews.feedback') ||
+        perms.has('interviews.finalize_result') ||
+        isAssignedHr;
 
-    const events = eventsSnap.docs
-      .map((d) => d.data() as InterviewEventRecord)
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-    const emailLogs = emailSnap.docs
-      .map((d) => d.data() as EmailDeliveryLogRecord)
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+      const interview: InterviewRecord = canViewFeedback
+        ? rawInterview
+        : { ...rawInterview, internalNotes: null };
 
-    sendSuccess(res, {
-      interview,
-      feedback: feedbackSnap.exists ? (feedbackSnap.data() as InterviewFeedbackRecord) : null,
-      events,
-      emailLogs,
-    });
-  } catch (err) {
-    next(err);
+      const [feedbackSnap, eventsSnap, emailSnap] = await Promise.all([
+        canViewFeedback
+          ? adminDb.collection('interviewFeedback').doc(id).get()
+          : Promise.resolve(null),
+        adminDb.collection('interviewEvents').where('interviewDocId', '==', id).get(),
+        adminDb.collection('emailLogs').where('candidateId', '==', rawInterview.interviewId).get(),
+      ]);
+
+      const events = eventsSnap.docs
+        .map((d) => d.data() as InterviewEventRecord)
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+      const emailLogs =
+        isAdmin || perms.has('interviews.email_history.view')
+          ? emailSnap.docs
+              .map((d) => d.data() as EmailDeliveryLogRecord)
+              .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+          : [];
+
+      sendSuccess(res, {
+        interview,
+        feedback:
+          feedbackSnap && feedbackSnap.exists
+            ? (feedbackSnap.data() as InterviewFeedbackRecord)
+            : null,
+        events,
+        emailLogs,
+      });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-interviewRouter.post('/admin/interviews/:id/resend-invitation', async (req, res, next) => {
+interviewRouter.post(
+  '/admin/interviews/:id/resend-invitation',
+  requireInterviewPermission('interviews.email_resend'),
+  async (req, res, next) => {
   try {
     const id = String(req.params.id);
     const snap = await adminDb.collection('interviews').doc(id).get();
@@ -389,6 +511,7 @@ interviewRouter.post('/admin/interviews/:id/resend-invitation', async (req, res,
 
 interviewRouter.post(
   '/admin/interviews/:id/reschedule',
+  requireInterviewPermission('interviews.reschedule'),
   validateBody(rescheduleInterviewSchema),
   async (req, res, next) => {
     try {
@@ -473,6 +596,7 @@ interviewRouter.post(
 
 interviewRouter.post(
   '/admin/interviews/:id/cancel',
+  requireInterviewPermission('interviews.cancel'),
   validateBody(cancelInterviewSchema),
   async (req, res, next) => {
     try {
@@ -533,6 +657,7 @@ interviewRouter.post(
 
 interviewRouter.post(
   '/admin/interviews/:id/complete',
+  requireInterviewPermission('interviews.edit'),
   validateBody(completeInterviewSchema),
   async (req, res, next) => {
     try {
@@ -587,6 +712,7 @@ interviewRouter.post(
 
 interviewRouter.post(
   '/admin/interviews/:id/feedback',
+  requireInterviewPermission('interviews.feedback'),
   validateBody(interviewFeedbackSchema),
   async (req, res, next) => {
     try {
@@ -647,7 +773,10 @@ interviewRouter.post(
   }
 );
 
-interviewRouter.get('/admin/interviews/:id/decision-preview', async (req, res, next) => {
+interviewRouter.get(
+  '/admin/interviews/:id/decision-preview',
+  requireInterviewPermission('interviews.finalize_result'),
+  async (req, res, next) => {
   try {
     const id = String(req.params.id);
     const decision = String(req.query.decision || 'SELECTED').toUpperCase();
@@ -678,6 +807,7 @@ interviewRouter.get('/admin/interviews/:id/decision-preview', async (req, res, n
 
 interviewRouter.post(
   '/admin/interviews/:id/decision',
+  requireInterviewPermission('interviews.finalize_result'),
   validateBody(interviewDecisionSchema),
   async (req, res, next) => {
     try {
@@ -771,9 +901,10 @@ interviewRouter.post(
   }
 );
 
-// Optional separate Admin-only explicit conversion (NEVER automatic)
+// Optional separate Admin-only explicit conversion (NEVER automatic, NEVER available to INTERVIEW_HR)
 interviewRouter.post(
   '/admin/interviews/:id/create-onboarding-account',
+  requireRole('ADMIN'),
   validateBody(createOnboardingFromInterviewSchema),
   async (req, res, next) => {
     try {

@@ -1,9 +1,25 @@
 import type {
+  InterviewPermission,
   InterviewRecommendation,
   InterviewResult,
   InterviewStatus,
   InterviewType,
 } from './interviewConstants.js';
+
+export interface HrStaffRecord {
+  uid: string;
+  hrEmployeeId: string; // e.g. HB-HR-2026-0001
+  fullName: string;
+  email: string;
+  designation: string;
+  role: 'INTERVIEW_HR';
+  permissions: InterviewPermission[];
+  accountStatus: 'ACTIVE' | 'DISABLED' | 'ARCHIVED';
+  lastLoginAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface InterviewCandidateRecord {
   id: string;
@@ -34,6 +50,8 @@ export interface InterviewRecord {
   endIso: string;
   interviewerName: string;
   interviewerEmail: string | null;
+  assignedHrUid?: string | null;
+  assignedHrName?: string | null;
   additionalInstructions: string | null;
   internalNotes: string | null;
   googleCalendarEventId: string | null;

@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { AppRole, UserRecord } from '@workdesk/shared';
+import type { AppRole, InterviewPermission, UserRecord } from '@workdesk/shared';
 import { resolveSetupStep } from '@workdesk/shared';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { env } from '../config/env.js';
@@ -90,6 +90,50 @@ export function requireRole(...allowedRoles: AppRole[]) {
   };
 }
 
+export function requireSuperAdmin(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void {
+  if (!req.auth) {
+    next(Errors.unauthorized());
+    return;
+  }
+  if (req.auth.role !== 'ADMIN' || req.auth.user.isSuperAdmin === false) {
+    next(Errors.forbidden('Super Admin privileges are required for this resource.'));
+    return;
+  }
+  next();
+}
+
+export function requireInterviewPermission(...required: InterviewPermission[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.auth) {
+      next(Errors.unauthorized());
+      return;
+    }
+    if (req.auth.role === 'ADMIN') {
+      next();
+      return;
+    }
+    if (req.auth.role !== 'INTERVIEW_HR') {
+      next(Errors.forbidden('Insufficient permissions for Interview Management.'));
+      return;
+    }
+    const granted = new Set(req.auth.user.permissions || []);
+    const missing = required.filter((p) => !granted.has(p));
+    if (missing.length > 0) {
+      next(
+        Errors.forbidden(
+          `Missing required interview permission: ${missing.join(', ')}`
+        )
+      );
+      return;
+    }
+    next();
+  };
+}
+
 export function requireSetupComplete(
   req: Request,
   _res: Response,
@@ -100,7 +144,7 @@ export function requireSetupComplete(
     return;
   }
 
-  if (req.auth.role === 'ADMIN') {
+  if (req.auth.role === 'ADMIN' || req.auth.role === 'INTERVIEW_HR') {
     next();
     return;
   }

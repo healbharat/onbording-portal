@@ -1,4 +1,4 @@
-export const APP_ROLES = ['ADMIN', 'STUDENT'] as const;
+export const APP_ROLES = ['ADMIN', 'INTERVIEW_HR', 'STUDENT'] as const;
 export type AppRole = (typeof APP_ROLES)[number];
 
 export const ACCOUNT_STATUSES = ['ACTIVE', 'DISABLED', 'ARCHIVED'] as const;

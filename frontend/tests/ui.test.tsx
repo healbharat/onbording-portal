@@ -9,6 +9,7 @@ import { CreateCandidatePage } from '../src/pages/admin/CreateCandidatePage';
 import { DocumentsVerificationPage } from '../src/pages/admin/DocumentsVerificationPage';
 import { OfferLettersPage } from '../src/pages/admin/OfferLettersPage';
 import { ScheduleInterviewPage } from '../src/pages/admin/interviews/ScheduleInterviewPage';
+import { HrLayout } from '../src/layouts/HrLayout';
 import { LoginPage } from '../src/pages/auth/LoginPage';
 import { StudentDashboardPage } from '../src/pages/student/StudentDashboardPage';
 
@@ -518,5 +519,70 @@ describe('Heal Bharat WorkDesk UI', () => {
     expect(
       screen.getByRole('button', { name: /Assign Interview & Send Invitation/i })
     ).not.toBeDisabled();
+  });
+
+  it('renders HR Interview Workspace login and scopes HrLayout sidebar strictly to granted Interview permissions', async () => {
+    renderWithProviders(<LoginPage mode="INTERVIEW_HR" />);
+    expect(screen.getByText('HR Interview Workspace')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Sign in with your authorized Heal Bharat HR Interview Staff account/i)
+    ).toBeInTheDocument();
+
+    mockAuth.currentUser = {
+      uid: 'hr-1',
+      email: 'hr1@healbharatservices.com',
+      getIdToken: async () => 'mock-token',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: {
+          user: {
+            uid: 'hr-1',
+            email: 'hr1@healbharatservices.com',
+            role: 'INTERVIEW_HR',
+            hrEmployeeId: 'HB-HR-2026-0001',
+            fullName: 'Ananya HR',
+            accountStatus: 'ACTIVE',
+            accountSetupStatus: 'PROFILE_COMPLETED',
+            emailVerified: true,
+            firstLoginCompleted: true,
+            mustChangePassword: false,
+            profileCompleted: true,
+            permissions: ['interviews.view', 'interviews.create'],
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+          candidate: null,
+          setupStep: 'COMPLETED',
+        },
+      }),
+    } as Response);
+
+    renderWithProviders(
+      <Routes>
+        <Route element={<ProtectedRoute allowedRole="INTERVIEW_HR" />}>
+          <Route path="/hr" element={<HrLayout />}>
+            <Route path="dashboard" element={<div>HR Dashboard Content</div>} />
+          </Route>
+        </Route>
+        <Route element={<ProtectedRoute allowedRole="ADMIN" />}>
+          <Route path="/admin/offer-letters" element={<div>Admin Offers</div>} />
+        </Route>
+        <Route path="/unauthorized" element={<div>Access Denied</div>} />
+      </Routes>,
+      ['/hr/dashboard']
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('HR Dashboard Content')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Schedule Interview')).toBeInTheDocument();
+    expect(screen.queryByText('Interview Email History')).not.toBeInTheDocument();
+    expect(screen.queryByText('Offer Letters')).not.toBeInTheDocument();
+    expect(screen.queryByText('HR Staff Management')).not.toBeInTheDocument();
   });
 });

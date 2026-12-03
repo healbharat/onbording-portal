@@ -35,6 +35,48 @@ export const INTERVIEW_EMAIL_EVENTS = [
 ] as const;
 export type InterviewEmailEvent = (typeof INTERVIEW_EMAIL_EVENTS)[number];
 
+export const INTERVIEW_PERMISSIONS = [
+  'interviews.view',
+  'interviews.create',
+  'interviews.edit',
+  'interviews.reschedule',
+  'interviews.cancel',
+  'interviews.feedback',
+  'interviews.finalize_result',
+  'interviews.email_history.view',
+  'interviews.email_resend',
+] as const;
+export type InterviewPermission = (typeof INTERVIEW_PERMISSIONS)[number];
+
+export const INTERVIEW_PERMISSION_PRESETS: Record<
+  'HR_RECRUITER' | 'SENIOR_HR' | 'HR_MANAGER',
+  { label: string; permissions: InterviewPermission[] }
+> = {
+  HR_RECRUITER: {
+    label: 'HR Recruiter',
+    permissions: [
+      'interviews.view',
+      'interviews.create',
+      'interviews.edit',
+      'interviews.reschedule',
+    ],
+  },
+  SENIOR_HR: {
+    label: 'Senior HR',
+    permissions: [
+      'interviews.view',
+      'interviews.create',
+      'interviews.edit',
+      'interviews.feedback',
+      'interviews.finalize_result',
+    ],
+  },
+  HR_MANAGER: {
+    label: 'HR Manager',
+    permissions: [...INTERVIEW_PERMISSIONS],
+  },
+};
+
 export const INTERVIEW_AUDIT_EVENT_TYPES = [
   'GOOGLE_CALENDAR_CONNECTED',
   'GOOGLE_CALENDAR_DISCONNECTED',
@@ -49,5 +91,12 @@ export const INTERVIEW_AUDIT_EVENT_TYPES = [
   'INTERVIEW_DECISION_REJECTED',
   'INTERVIEW_DECISION_ON_HOLD',
   'INTERVIEW_CONVERTED_TO_ONBOARDING',
+  'HR_STAFF_CREATED',
+  'HR_STAFF_UPDATED',
+  'HR_STAFF_PERMISSIONS_UPDATED',
+  'HR_STAFF_ACTIVATED',
+  'HR_STAFF_SUSPENDED',
+  'HR_STAFF_ACCESS_REVOKED',
+  'HR_STAFF_PASSWORD_RESET_SENT',
 ] as const;
 export type InterviewAuditEventType = (typeof INTERVIEW_AUDIT_EVENT_TYPES)[number];

@@ -35,6 +35,7 @@ import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Textarea } from '@/components/ui/Textarea';
+import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
 
@@ -56,13 +57,23 @@ interface DecisionPreviewResponse {
 
 export function InterviewDashboardPage({
   mode = 'dashboard',
+  basePath = '/admin/interviews',
 }: {
   mode?: 'dashboard' | 'all' | 'results';
+  basePath?: string;
 }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
+  const hasPerm = React.useCallback(
+    (perm: string) => isAdmin || Boolean(user?.permissions?.includes(perm)),
+    [isAdmin, user?.permissions]
+  );
+
   const queryClient = useQueryClient();
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('');
   const [resultFilter, setResultFilter] = React.useState(mode === 'results' ? 'SELECTED' : '');
+  const [mineOnly, setMineOnly] = React.useState(false);
   const [feedbackMsg, setFeedbackMsg] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
@@ -106,18 +117,23 @@ export function InterviewDashboardPage({
   const [convertConfirmed, setConvertConfirmed] = React.useState(false);
 
   const { data: stats } = useQuery({
-    queryKey: ['admin-interviews-dashboard'],
+    queryKey: ['admin-interviews-dashboard', mineOnly],
     queryFn: async () =>
-      (await apiRequest<InterviewDashboardStats>('/admin/interviews/dashboard')).data,
+      (
+        await apiRequest<InterviewDashboardStats>(
+          `/admin/interviews/dashboard${mineOnly ? '?mineOnly=true' : ''}`
+        )
+      ).data,
   });
 
   const { data: interviews, isLoading } = useQuery({
-    queryKey: ['admin-interviews', statusFilter, resultFilter, search],
+    queryKey: ['admin-interviews', statusFilter, resultFilter, search, mineOnly],
     queryFn: async () => {
       const qs = new URLSearchParams();
       if (statusFilter) qs.set('status', statusFilter);
       if (resultFilter) qs.set('result', resultFilter);
       if (search.trim()) qs.set('search', search.trim());
+      if (mineOnly) qs.set('mineOnly', 'true');
       const q = qs.toString() ? `?${qs.toString()}` : '';
       return (await apiRequest<InterviewRecord[]>(`/admin/interviews${q}`)).data;
     },
@@ -340,16 +356,21 @@ export function InterviewDashboardPage({
         title={pageTitle}
         description="Standalone Interview Management — independent of candidate accounts and DP01–DP10 onboarding."
         breadcrumbs={[
-          { label: 'Dashboard', to: '/admin/dashboard' },
+          {
+            label: basePath === '/hr/interviews' ? 'Interview Dashboard' : 'Dashboard',
+            to: basePath === '/hr/interviews' ? '/hr/dashboard' : '/admin/dashboard',
+          },
           { label: 'Interview Management' },
         ]}
         actions={
-          <Link to="/admin/interviews/create">
-            <Button variant="primary" size="sm">
-              <Plus className="h-4 w-4" />
-              Schedule Interview
-            </Button>
-          </Link>
+          hasPerm('interviews.create') ? (
+            <Link to={`${basePath}/create`}>
+              <Button variant="primary" size="sm">
+                <Plus className="h-4 w-4" />
+                Schedule Interview
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 
@@ -418,6 +439,14 @@ export function InterviewDashboardPage({
               <option value="REJECTED">Rejected</option>
               <option value="ON_HOLD">On Hold</option>
             </Select>
+            <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded border border-[#E2E8F0] bg-white px-2.5 text-xs text-[#0F172A]">
+              <input
+                type="checkbox"
+                checked={mineOnly}
+                onChange={(e) => setMineOnly(e.target.checked)}
+              />
+              My Interviews
+            </label>
           </div>
         </CardHeader>
 
@@ -503,75 +532,84 @@ export function InterviewDashboardPage({
                           )}
                           {!isFinal && !isCancelled && (
                             <>
+                              {hasPerm('interviews.email_resend') && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busyId === item.id}
+                                  onClick={() => void handleResend(item)}
+                                  title="Resend Invitation"
+                                >
+                                  <Mail className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                              {hasPerm('interviews.reschedule') && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setRescheduleTarget(item);
+                                    setRescheduleForm({
+                                      interviewDate: item.interviewDate,
+                                      interviewStartTime: item.interviewStartTime,
+                                      durationMinutes: item.durationMinutes,
+                                      timeZone: item.timeZone || 'Asia/Kolkata',
+                                      googleMeetLink: item.googleMeetLink || '',
+                                      reason: '',
+                                    });
+                                  }}
+                                  title="Reschedule"
+                                >
+                                  <CalendarClock className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                              {hasPerm('interviews.cancel') && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setCancelTarget(item)}
+                                  title="Cancel Interview"
+                                >
+                                  <XCircle className="h-3.5 w-3.5 text-[#DC2626]" />
+                                </Button>
+                              )}
+                            </>
+                          )}
+                          {hasPerm('interviews.edit') &&
+                            ['SCHEDULED', 'RESCHEDULED', 'ON_HOLD'].includes(item.status) && (
                               <Button
                                 size="sm"
                                 variant="outline"
                                 disabled={busyId === item.id}
-                                onClick={() => void handleResend(item)}
-                                title="Resend Invitation"
+                                onClick={() => void handleMarkCompleted(item)}
+                                title="Mark Completed"
                               >
-                                <Mail className="h-3.5 w-3.5" />
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => {
-                                  setRescheduleTarget(item);
-                                  setRescheduleForm({
-                                    interviewDate: item.interviewDate,
-                                    interviewStartTime: item.interviewStartTime,
-                                    durationMinutes: item.durationMinutes,
-                                    timeZone: item.timeZone || 'Asia/Kolkata',
-                                    googleMeetLink: item.googleMeetLink || '',
-                                    reason: '',
-                                  });
-                                }}
-                                title="Reschedule"
-                              >
-                                <CalendarClock className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setCancelTarget(item)}
-                                title="Cancel Interview"
-                              >
-                                <XCircle className="h-3.5 w-3.5 text-[#DC2626]" />
-                              </Button>
-                            </>
-                          )}
-                          {['SCHEDULED', 'RESCHEDULED', 'ON_HOLD'].includes(item.status) && (
+                            )}
+                          {hasPerm('interviews.feedback') && (
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={busyId === item.id}
-                              onClick={() => void handleMarkCompleted(item)}
-                              title="Mark Completed"
+                              onClick={() => {
+                                setFbTarget(item);
+                                setFbForm({
+                                  technicalKnowledge: 4,
+                                  communicationSkills: 4,
+                                  problemSolving: 4,
+                                  projectKnowledge: 4,
+                                  overallRating: 4,
+                                  interviewerFeedback: '',
+                                  internalRemarks: '',
+                                  recommendation: 'HIRE',
+                                });
+                              }}
+                              title="Add Feedback"
                             >
-                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                              <MessageSquarePlus className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setFbTarget(item);
-                              setFbForm({
-                                technicalKnowledge: 4,
-                                communicationSkills: 4,
-                                problemSolving: 4,
-                                projectKnowledge: 4,
-                                overallRating: 4,
-                                interviewerFeedback: '',
-                                internalRemarks: '',
-                                recommendation: 'HIRE',
-                              });
-                            }}
-                            title="Add Feedback"
-                          >
-                            <MessageSquarePlus className="h-3.5 w-3.5" />
-                          </Button>
-                          {!isFinal && !isCancelled && (
+                          {hasPerm('interviews.finalize_result') && !isFinal && !isCancelled && (
                             <>
                               <Button
                                 size="sm"
@@ -693,7 +731,7 @@ export function InterviewDashboardPage({
                       : 'Selection does NOT automatically start DP01–DP10 onboarding. Use the explicit button only when HR is ready.'}
                   </p>
                 </div>
-                {!detailData.interview.convertedCandidateUid && (
+                {isAdmin && !detailData.interview.convertedCandidateUid && (
                   <Button
                     size="sm"
                     variant="primary"

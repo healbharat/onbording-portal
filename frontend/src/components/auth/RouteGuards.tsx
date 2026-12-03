@@ -19,11 +19,12 @@ export function ProtectedRoute({
   allowedRole,
   requireSetupComplete = false,
 }: {
-  allowedRole: AppRole;
+  allowedRole: AppRole | AppRole[];
   requireSetupComplete?: boolean;
 }) {
   const { firebaseUser, user, loading, accountDisabled } = useAuth();
   const location = useLocation();
+  const allowedRoles = Array.isArray(allowedRole) ? allowedRole : [allowedRole];
 
   if (loading) {
     return <FullPageLoader />;
@@ -34,7 +35,13 @@ export function ProtectedRoute({
   }
 
   if (!firebaseUser || !user) {
-    const loginPath = allowedRole === 'ADMIN' ? '/admin/login' : '/student/login';
+    const primary = allowedRoles[0];
+    const loginPath =
+      primary === 'ADMIN'
+        ? '/admin/login'
+        : primary === 'INTERVIEW_HR'
+        ? '/hr/login'
+        : '/student/login';
     return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 
@@ -42,11 +49,11 @@ export function ProtectedRoute({
     return <Navigate to="/account-disabled" replace />;
   }
 
-  if (user.role !== allowedRole) {
+  if (!allowedRoles.includes(user.role)) {
     return <Navigate to="/unauthorized" replace />;
   }
 
-  if (allowedRole === 'STUDENT' && requireSetupComplete) {
+  if (user.role === 'STUDENT' && requireSetupComplete) {
     if (!user.emailVerified) {
       return <Navigate to="/student/setup/verify-email" replace />;
     }

@@ -9,9 +9,17 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/lib/api';
 
-export function InterviewCalendarPage() {
+export function InterviewCalendarPage({
+  basePath = '/admin/interviews',
+}: {
+  basePath?: string;
+}) {
+  const { user } = useAuth();
+  const canCreate =
+    user?.role === 'ADMIN' || user?.permissions?.includes('interviews.create');
   const { data: interviews, isLoading } = useQuery({
     queryKey: ['admin-interviews-calendar'],
     queryFn: async () => (await apiRequest<InterviewRecord[]>('/admin/interviews')).data,
@@ -36,16 +44,20 @@ export function InterviewCalendarPage() {
         title="Interview Calendar"
         description="Chronological schedule of all upcoming and active interviews in Asia/Kolkata (IST)."
         breadcrumbs={[
-          { label: 'Dashboard', to: '/admin/dashboard' },
-          { label: 'Interview Management', to: '/admin/interviews' },
+          {
+            label: basePath === '/hr/interviews' ? 'Interview Dashboard' : 'Dashboard',
+            to: basePath === '/hr/interviews' ? '/hr/dashboard' : '/admin/dashboard',
+          },
           { label: 'Interview Calendar' },
         ]}
         actions={
-          <Link to="/admin/interviews/create">
-            <Button variant="primary" size="sm">
-              Schedule Interview
-            </Button>
-          </Link>
+          canCreate ? (
+            <Link to={`${basePath}/create`}>
+              <Button variant="primary" size="sm">
+                Schedule Interview
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 
