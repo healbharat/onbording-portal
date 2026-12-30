@@ -43,6 +43,20 @@ class TestMemoryStorageProvider implements StorageProvider {
   }
 }
 
+const STORAGE_MAX_ATTEMPTS = 3;
+const STORAGE_REQUEST_TIMEOUT_MS = 15_000;
+
+function isTransientStorageStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+async function sleepWithBackoff(attempt: number): Promise<void> {
+  if (process.env.NODE_ENV === 'test') return;
+  const baseMs = 300 * Math.pow(3, attempt - 1);
+  const jitterMs = Math.floor(Math.random() * 100);
+  await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
+}
+
 class SupabaseStorageProvider implements StorageProvider {
   readonly name = 'supabase';
 
@@ -62,45 +76,132 @@ class SupabaseStorageProvider implements StorageProvider {
   }
 
   async save(storagePath: string, buffer: Buffer, contentType: string): Promise<void> {
-    const resp = await fetch(this.objectUrl(storagePath), {
-      method: 'POST',
-      headers: {
-        ...this.authHeaders(),
-        'Content-Type': contentType,
-        'x-upsert': 'true',
-      },
-      body: new Uint8Array(buffer),
-    });
-    if (!resp.ok) {
-      const detail = await resp.text().catch(() => '');
-      throw new AppError(
-        502,
-        'STORAGE_UPLOAD_FAILED',
-        `Supabase Storage upload failed (HTTP ${resp.status}): ${detail || resp.statusText}`
-      );
+    let lastStatus = 0;
+    let lastDetail = '';
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= STORAGE_MAX_ATTEMPTS; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), STORAGE_REQUEST_TIMEOUT_MS);
+      try {
+        const resp = await fetch(this.objectUrl(storagePath), {
+          method: 'POST',
+          headers: {
+            ...this.authHeaders(),
+            'Content-Type': contentType,
+            'x-upsert': 'true',
+          },
+          body: new Uint8Array(buffer),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (resp.ok) {
+          return;
+        }
+
+        lastStatus = resp.status;
+        lastDetail = await resp.text().catch(() => resp.statusText);
+        console.error('[SUPABASE_STORAGE_UPLOAD_ERROR]', {
+          storagePath,
+          contentType,
+          sizeBytes: buffer.length,
+          attempt,
+          maxAttempts: STORAGE_MAX_ATTEMPTS,
+          status: lastStatus,
+          detail: lastDetail.slice(0, 500),
+        });
+
+        if (!isTransientStorageStatus(lastStatus) || attempt === STORAGE_MAX_ATTEMPTS) {
+          break;
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        lastError = err;
+        console.error('[SUPABASE_STORAGE_UPLOAD_EXCEPTION]', {
+          storagePath,
+          contentType,
+          sizeBytes: buffer.length,
+          attempt,
+          maxAttempts: STORAGE_MAX_ATTEMPTS,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (attempt === STORAGE_MAX_ATTEMPTS) {
+          break;
+        }
+      }
+      await sleepWithBackoff(attempt);
     }
+
+    throw new AppError(
+      502,
+      'STORAGE_UPLOAD_FAILED',
+      lastStatus === 413
+        ? 'The generated document exceeds the storage file size limit.'
+        : 'Unable to save the document to private storage right now. Please try again in a moment.',
+      {
+        upstreamStatus: lastStatus || undefined,
+        retried: STORAGE_MAX_ATTEMPTS,
+        cause: lastError instanceof Error ? lastError.message : undefined,
+      }
+    );
   }
 
   async read(storagePath: string): Promise<{ buffer: Buffer; contentType: string }> {
-    const resp = await fetch(this.objectUrl(storagePath), {
-      method: 'GET',
-      headers: this.authHeaders(),
-    });
-    if (resp.status === 404 || resp.status === 400) {
-      throw new Error('File not found in storage');
+    let lastStatus = 0;
+    for (let attempt = 1; attempt <= STORAGE_MAX_ATTEMPTS; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), STORAGE_REQUEST_TIMEOUT_MS);
+      try {
+        const resp = await fetch(this.objectUrl(storagePath), {
+          method: 'GET',
+          headers: this.authHeaders(),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (resp.status === 404 || resp.status === 400) {
+          throw new Error('File not found in storage');
+        }
+        if (resp.ok) {
+          const arrayBuffer = await resp.arrayBuffer();
+          return {
+            buffer: Buffer.from(arrayBuffer),
+            contentType: resp.headers.get('content-type') || 'application/octet-stream',
+          };
+        }
+
+        lastStatus = resp.status;
+        console.error('[SUPABASE_STORAGE_READ_ERROR]', {
+          storagePath,
+          attempt,
+          status: lastStatus,
+        });
+        if (!isTransientStorageStatus(lastStatus) || attempt === STORAGE_MAX_ATTEMPTS) {
+          break;
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        if (err instanceof Error && err.message === 'File not found in storage') {
+          throw err;
+        }
+        console.error('[SUPABASE_STORAGE_READ_EXCEPTION]', {
+          storagePath,
+          attempt,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (attempt === STORAGE_MAX_ATTEMPTS) {
+          break;
+        }
+      }
+      await sleepWithBackoff(attempt);
     }
-    if (!resp.ok) {
-      throw new AppError(
-        502,
-        'STORAGE_READ_FAILED',
-        `Supabase Storage download failed (HTTP ${resp.status})`
-      );
-    }
-    const arrayBuffer = await resp.arrayBuffer();
-    return {
-      buffer: Buffer.from(arrayBuffer),
-      contentType: resp.headers.get('content-type') || 'application/octet-stream',
-    };
+
+    throw new AppError(
+      502,
+      'STORAGE_READ_FAILED',
+      'Unable to download the document from private storage right now. Please try again.'
+    );
   }
 
   async delete(storagePath: string): Promise<void> {
@@ -426,11 +527,27 @@ function computeBufferSha256(buffer: Buffer): string {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+export function buildUniqueOfferPdfPath(
+  candidateUid: string,
+  offerId: string,
+  version: number,
+  prefix = 'offer'
+): string {
+  const uniqueSuffix = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+  return `candidates/${candidateUid}/offers/${offerId}/v${version}/${prefix}-${uniqueSuffix}.pdf`;
+}
+
 export async function savePrivateFile(
   storagePath: string,
   buffer: Buffer,
   contentType: string
 ): Promise<{ storagePath: string; sha256: string }> {
+  if (!buffer || buffer.length === 0) {
+    throw new AppError(400, 'EMPTY_FILE', 'Cannot upload an empty file.');
+  }
+  if (contentType === 'application/pdf' && detectMimeTypeFromMagicBytes(buffer) !== 'application/pdf') {
+    throw new AppError(400, 'INVALID_PDF', 'Generated or uploaded file is not a valid PDF.');
+  }
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   await getStorageProvider().save(storagePath, buffer, contentType);
   return { storagePath, sha256 };

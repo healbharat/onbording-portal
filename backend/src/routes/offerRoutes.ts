@@ -30,6 +30,8 @@ import {
 } from '../services/pdfService.js';
 import {
   assertStorageConfigured,
+  buildUniqueOfferPdfPath,
+  deletePrivateFile,
   detectMimeTypeFromMagicBytes,
   readPrivateFile,
   savePrivateFile,
@@ -286,7 +288,7 @@ offerRouter.post(
 
       const { buffer, sha256 } = await generateOfferPdfBuffer(offer);
       if (isStorageConfigured()) {
-        const storagePath = `candidates/${candidate.uid}/offers/${id}/v1/offer.pdf`;
+        const storagePath = buildUniqueOfferPdfPath(candidate.uid, id, 1);
         await savePrivateFile(storagePath, buffer, 'application/pdf');
         offer.storagePath = storagePath;
       } else {
@@ -297,33 +299,40 @@ offerRouter.post(
       // Atomic transaction lock to prevent concurrent duplicate offer creation
       const offerRef = adminDb.collection('offerLetters').doc(id);
       const lockRef = adminDb.collection('offerLocks').doc(candidate.uid);
-      await adminDb.runTransaction(async (tx) => {
-        const lockSnap = await tx.get(lockRef);
-        if (lockSnap.exists) {
-          const lockData = lockSnap.data() as { active?: boolean; offerId?: string };
-          if (lockData.active && lockData.offerId) {
-            const lockedOfferSnap = await tx.get(
-              adminDb.collection('offerLetters').doc(lockData.offerId)
-            );
-            const lockedOffer = lockedOfferSnap.data() as OfferLetterData | undefined;
-            if (
-              lockedOffer &&
-              ['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(lockedOffer.status)
-            ) {
-              throw Errors.conflict(
-                `Candidate already has an active offer letter (${lockedOffer.offerReferenceNumber}, ${lockedOffer.status}).`
+      try {
+        await adminDb.runTransaction(async (tx) => {
+          const lockSnap = await tx.get(lockRef);
+          if (lockSnap.exists) {
+            const lockData = lockSnap.data() as { active?: boolean; offerId?: string };
+            if (lockData.active && lockData.offerId) {
+              const lockedOfferSnap = await tx.get(
+                adminDb.collection('offerLetters').doc(lockData.offerId)
               );
+              const lockedOffer = lockedOfferSnap.data() as OfferLetterData | undefined;
+              if (
+                lockedOffer &&
+                ['DRAFT', 'ISSUED', 'VIEWED', 'ACCEPTED'].includes(lockedOffer.status)
+              ) {
+                throw Errors.conflict(
+                  `Candidate already has an active offer letter (${lockedOffer.offerReferenceNumber}, ${lockedOffer.status}).`
+                );
+              }
             }
           }
-        }
-        tx.set(lockRef, {
-          active: true,
-          offerId: id,
-          status: 'DRAFT',
-          updatedAt: now,
+          tx.set(lockRef, {
+            active: true,
+            offerId: id,
+            status: 'DRAFT',
+            updatedAt: now,
+          });
+          tx.set(offerRef, offer);
         });
-        tx.set(offerRef, offer);
-      });
+      } catch (txErr) {
+        if (offer.storagePath) {
+          await deletePrivateFile(offer.storagePath).catch(() => {});
+        }
+        throw txErr;
+      }
 
       await recordAuditLog({
         eventType: 'OFFER_CREATED',
@@ -366,7 +375,12 @@ offerRouter.post(
         throw Errors.badRequest('Uploaded file must be a valid PDF document.');
       }
 
-      const storagePath = `candidates/${offer.candidateUid}/offers/${id}/v${offer.currentVersion}/offer.pdf`;
+      const storagePath = buildUniqueOfferPdfPath(
+        offer.candidateUid,
+        id,
+        offer.currentVersion,
+        'custom-offer'
+      );
       const { sha256 } = await savePrivateFile(storagePath, req.file.buffer, 'application/pdf');
       const now = new Date().toISOString();
 
@@ -492,20 +506,6 @@ offerRouter.post(
       const now = new Date().toISOString();
       const nextVersion = existing.currentVersion + 1;
 
-      // Preserve immutable snapshot of previous version before updating
-      await adminDb
-        .collection('offerVersions')
-        .doc(`${id}_v${existing.currentVersion}`)
-        .set({
-          id: `${id}_v${existing.currentVersion}`,
-          offerId: id,
-          version: existing.currentVersion,
-          snapshot: existing,
-          archivedAt: now,
-          archivedBy: req.auth!.uid,
-          revisionReason,
-        });
-
       const revised: OfferLetterData = {
         ...existing,
         ...(offerUpdates as Partial<OfferLetterData>),
@@ -518,7 +518,7 @@ offerRouter.post(
 
       const { buffer, sha256 } = await generateOfferPdfBuffer(revised);
       if (isStorageConfigured()) {
-        const storagePath = `candidates/${existing.candidateUid}/offers/${id}/v${nextVersion}/offer.pdf`;
+        const storagePath = buildUniqueOfferPdfPath(existing.candidateUid, id, nextVersion);
         await savePrivateFile(storagePath, buffer, 'application/pdf');
         revised.storagePath = storagePath;
       } else {
@@ -526,7 +526,22 @@ offerRouter.post(
       }
       revised.documentSha256 = sha256;
 
-      await ref.set(revised);
+      // Atomically archive previous version snapshot + save revised offer only after storage upload succeeds
+      const versionRef = adminDb
+        .collection('offerVersions')
+        .doc(`${id}_v${existing.currentVersion}`);
+      const batch = adminDb.batch();
+      batch.set(versionRef, {
+        id: `${id}_v${existing.currentVersion}`,
+        offerId: id,
+        version: existing.currentVersion,
+        snapshot: existing,
+        archivedAt: now,
+        archivedBy: req.auth!.uid,
+        revisionReason,
+      });
+      batch.set(ref, revised);
+      await batch.commit();
 
       await Promise.all([
         createNotification({
@@ -663,10 +678,22 @@ offerRouter.get(
       const snap = await adminDb.collection('offerLetters').doc(id).get();
       if (!snap.exists) throw Errors.notFound('Offer letter not found');
       const offer = snap.data() as OfferLetterData;
-      const { buffer, contentType } =
-        offer.storagePath && isStorageConfigured()
-          ? await readPrivateFile(offer.storagePath)
-          : { buffer: (await generateOfferPdfBuffer(offer)).buffer, contentType: 'application/pdf' };
+      let pdfResult: { buffer: Buffer; contentType: string } | null = null;
+      if (offer.storagePath && isStorageConfigured()) {
+        try {
+          pdfResult = await readPrivateFile(offer.storagePath);
+        } catch (err) {
+          console.warn('[OFFER_PDF_STORAGE_FALLBACK_ADMIN]', {
+            offerId: offer.id,
+            storagePath: offer.storagePath,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      const { buffer, contentType } = pdfResult || {
+        buffer: (await generateOfferPdfBuffer(offer)).buffer,
+        contentType: 'application/pdf',
+      };
 
       res.setHeader('Content-Type', contentType);
       res.setHeader(
@@ -750,10 +777,22 @@ offerRouter.get(
       const offer = offers[0];
       if (!offer) throw Errors.notFound('Offer letter not found');
 
-      const { buffer, contentType } =
-        offer.storagePath && isStorageConfigured()
-          ? await readPrivateFile(offer.storagePath)
-          : { buffer: (await generateOfferPdfBuffer(offer)).buffer, contentType: 'application/pdf' };
+      let pdfResult: { buffer: Buffer; contentType: string } | null = null;
+      if (offer.storagePath && isStorageConfigured()) {
+        try {
+          pdfResult = await readPrivateFile(offer.storagePath);
+        } catch (err) {
+          console.warn('[OFFER_PDF_STORAGE_FALLBACK_ADMIN]', {
+            offerId: offer.id,
+            storagePath: offer.storagePath,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      const { buffer, contentType } = pdfResult || {
+        buffer: (await generateOfferPdfBuffer(offer)).buffer,
+        contentType: 'application/pdf',
+      };
 
       res.setHeader('Content-Type', contentType);
       res.setHeader(

@@ -40,6 +40,15 @@ export function OfferLettersPage() {
   const [revising, setRevising] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [retryAction, setRetryAction] = React.useState<(() => void) | null>(null);
+
+  const toFriendlyError = (err: unknown, fallback: string): string => {
+    const raw = err instanceof Error ? err.message : fallback;
+    if (/supabase storage|internalerror|statuscode["':\s]*500|storage_upload_failed/i.test(raw)) {
+      return 'Unable to save or load the PDF from document storage right now. Please try again in a moment.';
+    }
+    return raw || fallback;
+  };
 
   const [form, setForm] = React.useState({
     candidateUid: '',
@@ -141,22 +150,24 @@ export function OfferLettersPage() {
     setPreviewOffer(offer);
     setPreviewUrl(null);
     setPreviewLoading(true);
+    setRetryAction(null);
     try {
       const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${offer.id}/pdf`);
       setPreviewUrl(url);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load 6-page PDF preview');
+      setErrorMsg(toFriendlyError(err, 'Failed to load 6-page PDF preview'));
+      setRetryAction(() => () => void openPreviewModal(offer));
       setPreviewOffer(null);
     } finally {
       setPreviewLoading(false);
     }
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitCreateDraft = async () => {
     if (creating) return;
     setCreating(true);
     setErrorMsg(null);
+    setRetryAction(null);
     setFeedback(null);
     try {
       const created = await apiRequest<OfferLetterData>('/admin/offer-letters', {
@@ -178,16 +189,23 @@ export function OfferLettersPage() {
         await openPreviewModal(created.data);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create offer letter');
+      setErrorMsg(toFriendlyError(err, 'Failed to create offer letter'));
+      setRetryAction(() => () => void submitCreateDraft());
     } finally {
       setCreating(false);
     }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitCreateDraft();
   };
 
   const runAction = async (id: string, action: 'issue' | 'revoke') => {
     if (actionBusyId) return;
     setActionBusyId(id);
     setErrorMsg(null);
+    setRetryAction(null);
     setFeedback(null);
     try {
       await apiRequest(`/admin/offer-letters/${id}/${action}`, { method: 'POST' });
@@ -197,7 +215,8 @@ export function OfferLettersPage() {
         queryClient.invalidateQueries({ queryKey: ['admin-eligible-candidates'] }),
       ]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : `Failed to ${action} offer`);
+      setErrorMsg(toFriendlyError(err, `Failed to ${action} offer`));
+      setRetryAction(() => () => void runAction(id, action));
     } finally {
       setActionBusyId(null);
     }
@@ -313,8 +332,18 @@ export function OfferLettersPage() {
         </div>
       )}
       {errorMsg && (
-        <div className="rounded border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-[#DC2626]">
-          {errorMsg}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-[#DC2626]">
+          <span>{errorMsg}</span>
+          {retryAction && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => retryAction()}
+              className="border-red-300 text-[#DC2626] hover:bg-red-100"
+            >
+              Retry
+            </Button>
+          )}
         </div>
       )}
 
