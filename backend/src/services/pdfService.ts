@@ -289,6 +289,7 @@ export async function generateOfferPdfBuffer(offer: OfferLetterData) {
   const doc = await PDFDocument.load(templateBytes);
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
+  const italicFont = await doc.embedFont(StandardFonts.HelveticaOblique);
 
   const pages = doc.getPages();
   const page1 = pages[0];
@@ -296,157 +297,680 @@ export async function generateOfferPdfBuffer(offer: OfferLetterData) {
     throw new Error('Canva Offer Letter template is missing Page 1.');
   }
 
-  const textDark = rgb(0.08, 0.11, 0.17);
-  const textMuted = rgb(0.22, 0.27, 0.35);
+  const navy = rgb(0.063, 0.141, 0.231); // #10243B
+  const accentBlue = rgb(0.145, 0.388, 0.922); // #2563EB
+  const textDark = rgb(0.09, 0.13, 0.2);
+  const textMuted = rgb(0.32, 0.38, 0.48);
+  const cardBg = rgb(0.973, 0.98, 0.988); // #F8FAFC
+  const cardBorder = rgb(0.84, 0.87, 0.91); // #D6DEE8
+  const rowAlt = rgb(0.945, 0.96, 0.98);
+  const white = rgb(1, 1, 1);
 
-  // Clear only the dynamic body area on Page 1 while preserving the exact Canva top banner,
-  // "OFFICIAL INTERNSHIP / TRAINING OFFER LETTER" heading + rule, and bottom gradient bar.
+  const marginX = 36;
+  const contentWidth = 523; // 595.5 - 72
+
+  const createPageHelpers = (page: (typeof pages)[number], minY = 82) => {
+    let curY = 770;
+    const setY = (nextY: number) => {
+      curY = nextY;
+    };
+    const getY = () => curY;
+
+    const drawHeading = (
+      title: string,
+      opts?: { size?: number; color?: ReturnType<typeof rgb>; afterGap?: number; underline?: boolean }
+    ) => {
+      const size = opts?.size ?? 15;
+      const color = opts?.color ?? navy;
+      page.drawText(title, { x: marginX, y: curY, size, font: boldFont, color });
+      if (opts?.underline) {
+        page.drawLine({
+          start: { x: marginX, y: curY - 5 },
+          end: { x: marginX + contentWidth, y: curY - 5 },
+          thickness: 1.2,
+          color: accentBlue,
+        });
+      }
+      curY -= opts?.afterGap ?? 22;
+    };
+
+    const drawParagraph = (
+      text: string,
+      opts?: {
+        size?: number;
+        bold?: boolean;
+        italic?: boolean;
+        color?: ReturnType<typeof rgb>;
+        lineHeight?: number;
+        afterGap?: number;
+        indent?: number;
+      }
+    ) => {
+      const size = opts?.size ?? 12.2;
+      const f = opts?.bold ? boldFont : opts?.italic ? italicFont : font;
+      const color = opts?.color ?? textDark;
+      const lineHeight = opts?.lineHeight ?? Math.round(size * 1.48 * 10) / 10;
+      const indent = opts?.indent ?? 0;
+      const lines = wrapText(text, f, size, contentWidth - indent);
+      for (const line of lines) {
+        if (curY < minY) break;
+        if (line) {
+          page.drawText(line, { x: marginX + indent, y: curY, size, font: f, color });
+        }
+        curY -= lineHeight;
+      }
+      curY -= opts?.afterGap ?? 8;
+    };
+
+    const drawBullets = (
+      items: string[],
+      opts?: { size?: number; lineHeight?: number; itemGap?: number; afterGap?: number }
+    ) => {
+      const size = opts?.size ?? 12;
+      const lineHeight = opts?.lineHeight ?? 17.5;
+      const itemGap = opts?.itemGap ?? 4;
+      for (const item of items) {
+        if (curY < minY) break;
+        const lines = wrapText(item, font, size, contentWidth - 18);
+        lines.forEach((line, idx) => {
+          if (curY < minY) return;
+          if (idx === 0) {
+            page.drawText('•', { x: marginX + 4, y: curY, size: size + 1, font: boldFont, color: accentBlue });
+          }
+          page.drawText(line, { x: marginX + 18, y: curY, size, font, color: textDark });
+          curY -= lineHeight;
+        });
+        curY -= itemGap;
+      }
+      curY -= opts?.afterGap ?? 6;
+    };
+
+    return { setY, getY, drawHeading, drawParagraph, drawBullets };
+  };
+
+  // ============================================================================
+  // PAGE 1: OFFICIAL OFFER LETTER, CANDIDATE BLOCK & STRUCTURED DETAILS CARD
+  // Preserve top HBS wave/logo banner (y >= 720) & bottom gradient bar (y <= 24)
+  // ============================================================================
+  page1.drawRectangle({ x: 0, y: 24, width: 595.5, height: 696, color: white });
+
+  const p1 = createPageHelpers(page1, 44);
+  p1.setY(696);
+
+  // Main Title (19 pt Bold) + Accent Rule
+  page1.drawText('OFFICIAL INTERNSHIP / TRAINING OFFER LETTER', {
+    x: marginX,
+    y: p1.getY(),
+    size: 18.5,
+    font: boldFont,
+    color: navy,
+  });
+  page1.drawLine({
+    start: { x: marginX, y: p1.getY() - 8 },
+    end: { x: marginX + contentWidth, y: p1.getY() - 8 },
+    thickness: 1.6,
+    color: navy,
+  });
+  p1.setY(p1.getY() - 28);
+
+  // Metadata / Candidate Header Card (2-column aligned)
+  const metaCardTop = p1.getY();
+  const metaCardHeight = 54;
   page1.drawRectangle({
-    x: 18,
-    y: 24,
-    width: 559,
-    height: 645,
-    color: rgb(1, 1, 1),
+    x: marginX,
+    y: metaCardTop - metaCardHeight,
+    width: contentWidth,
+    height: metaCardHeight,
+    color: cardBg,
+    borderColor: cardBorder,
+    borderWidth: 0.9,
+  });
+  page1.drawText(`Issue Date: ${formatOfferDisplayDate(offer.issueDate)}`, {
+    x: marginX + 14,
+    y: metaCardTop - 20,
+    size: 12,
+    font: boldFont,
+    color: textDark,
+  });
+  page1.drawText(`Candidate ID: ${offer.candidateId}`, {
+    x: marginX + 14,
+    y: metaCardTop - 40,
+    size: 12,
+    font: boldFont,
+    color: textDark,
   });
 
-  const left = 32;
-  const maxWidth = 530;
-  let y = 648;
-
-  const drawLine = (text: string, opts?: { bold?: boolean; size?: number; color?: ReturnType<typeof rgb>; gap?: number }) => {
-    const size = opts?.size ?? 10.5;
-    const f = opts?.bold ? boldFont : font;
-    const color = opts?.color ?? textDark;
-    const gap = opts?.gap ?? 15;
-    page1.drawText(text, { x: left, y, size, font: f, color });
-    y -= gap;
-  };
-
-  const drawWrapped = (text: string, opts?: { bold?: boolean; size?: number; color?: ReturnType<typeof rgb>; lineGap?: number; afterGap?: number }) => {
-    const size = opts?.size ?? 10.5;
-    const f = opts?.bold ? boldFont : font;
-    const color = opts?.color ?? textDark;
-    const lineGap = opts?.lineGap ?? 14.5;
-    const lines = wrapText(text, f, size, maxWidth);
-    for (const line of lines) {
-      if (y < 40) break;
-      if (line) {
-        page1.drawText(line, { x: left, y, size, font: f, color });
-      }
-      y -= lineGap;
-    }
-    y -= opts?.afterGap ?? 6;
-  };
-
-  // Top-right offer reference & version for audit traceability
-  const refLabel = `Ref: ${offer.offerReferenceNumber} (v${offer.currentVersion})`;
-  const refWidth = font.widthOfTextAtSize(refLabel, 9);
-  page1.drawText(refLabel, {
-    x: left + maxWidth - refWidth,
-    y: 648,
-    size: 9,
+  const refText = `Offer Ref: ${offer.offerReferenceNumber} (v${offer.currentVersion})`;
+  const validText = `Offer Valid Until: ${formatOfferDisplayDate(offer.expiryDate)}`;
+  page1.drawText(refText, {
+    x: marginX + contentWidth - 14 - font.widthOfTextAtSize(refText, 11.5),
+    y: metaCardTop - 20,
+    size: 11.5,
     font,
     color: textMuted,
   });
+  page1.drawText(validText, {
+    x: marginX + contentWidth - 14 - boldFont.widthOfTextAtSize(validText, 11.5),
+    y: metaCardTop - 40,
+    size: 11.5,
+    font: boldFont,
+    color: accentBlue,
+  });
+  p1.setY(metaCardTop - metaCardHeight - 24);
 
-  drawLine(`Date : ${formatOfferDisplayDate(offer.issueDate)}`, { bold: true, size: 10.5, gap: 15 });
-  drawLine(`Candidate ID : ${offer.candidateId}`, { bold: true, size: 10.5, gap: 22 });
-
-  drawLine(offer.candidateFullName, { bold: true, size: 11, gap: 20 });
-  drawLine('Congratulations!', { size: 10.5, gap: 20 });
-
-  drawLine('We are delighted to inform you that you have been selected for the position of:', {
-    size: 10.5,
-    gap: 20,
+  // Candidate Greeting & Designation Hierarchy
+  p1.drawParagraph(`Dear ${offer.candidateFullName},`, {
+    size: 13.5,
+    bold: true,
+    color: navy,
+    afterGap: 4,
+  });
+  p1.drawParagraph('Congratulations!', {
+    size: 13,
+    bold: true,
+    color: accentBlue,
+    afterGap: 6,
+  });
+  p1.drawParagraph('We are delighted to inform you that you have been selected for the position of:', {
+    size: 12.5,
+    lineHeight: 18,
+    afterGap: 6,
   });
 
-  drawLine(offer.designation, { bold: true, size: 11.5, gap: 15 });
-  drawLine('at Heal Bharat Services.', { size: 10.5, gap: 20 });
+  // Highlighted Role Banner
+  const roleBoxTop = p1.getY();
+  const roleBoxHeight = 42;
+  page1.drawRectangle({
+    x: marginX,
+    y: roleBoxTop - roleBoxHeight,
+    width: contentWidth,
+    height: roleBoxHeight,
+    color: rowAlt,
+    borderColor: accentBlue,
+    borderWidth: 1,
+  });
+  page1.drawRectangle({
+    x: marginX,
+    y: roleBoxTop - roleBoxHeight,
+    width: 4,
+    height: roleBoxHeight,
+    color: accentBlue,
+  });
+  page1.drawText(offer.designation, {
+    x: marginX + 14,
+    y: roleBoxTop - 20,
+    size: 15,
+    font: boldFont,
+    color: navy,
+  });
+  page1.drawText(`at ${offer.companyLegalName || 'Heal Bharat Services LLP'}`, {
+    x: marginX + 14,
+    y: roleBoxTop - 35,
+    size: 11.5,
+    font,
+    color: textMuted,
+  });
+  p1.setY(roleBoxTop - roleBoxHeight - 18);
 
-  drawWrapped(
+  p1.drawParagraph(
     'Your profile, technical capabilities, communication skills, and overall performance during the interview process demonstrated strong potential and enthusiasm. We are excited to welcome you to our growing professional ecosystem.',
-    { size: 10.5, lineGap: 15, afterGap: 10 }
+    { size: 12.5, lineHeight: 18.5, afterGap: 14 }
   );
 
-  drawLine('INTERNSHIP DETAILS', { bold: true, size: 10.5, gap: 18 });
-  drawLine(`Department : ${offer.departmentName || 'General'}`, { size: 10.5, gap: 15 });
-  drawLine(`Duration : ${offer.duration} (${formatOfferDisplayDate(offer.internshipStartDate)} to ${formatOfferDisplayDate(offer.internshipEndDate)})`, {
-    size: 10.5,
-    gap: 15,
-  });
-  drawLine(`Joining Date : ${formatOfferDisplayDate(offer.internshipStartDate)}`, { size: 10.5, gap: 15 });
-  drawLine(`Work Mode : ${formatWorkMode(offer.internshipMode)}`, { size: 10.5, gap: 15 });
-  drawLine(`Onboarding Manager : ${offer.reportingManager || 'Assigned by HR'}`, { size: 10.5, gap: 15 });
+  // Structured Internship Details Table
+  p1.drawHeading('INTERNSHIP DETAILS', { size: 15, afterGap: 14, underline: true });
 
   const stipendText =
     offer.stipendType === 'PAID' && offer.stipendAmount
       ? `INR ${offer.stipendAmount} / month`
       : 'Performance-Based (Unpaid / Evaluation Model)';
-  drawLine(`Stipend : ${stipendText}`, { size: 10.5, gap: 15 });
-  drawLine(`Offer Valid Until : ${formatOfferDisplayDate(offer.expiryDate)}`, { size: 10.5, gap: 18 });
+
+  const detailRows: Array<[string, string]> = [
+    ['Department', offer.departmentName || 'General'],
+    ['Duration', `${offer.duration} (${formatOfferDisplayDate(offer.internshipStartDate)} to ${formatOfferDisplayDate(offer.internshipEndDate)})`],
+    ['Joining Date', formatOfferDisplayDate(offer.internshipStartDate)],
+    ['Work Mode', formatWorkMode(offer.internshipMode)],
+    ['Onboarding Manager', offer.reportingManager || 'Assigned by HR'],
+    ['Stipend', stipendText],
+    ['Offer Valid Until', formatOfferDisplayDate(offer.expiryDate)],
+  ];
+
+  const rowH = 24;
+  const tableTop = p1.getY() + 4;
+  const tableHeight = detailRows.length * rowH;
+  page1.drawRectangle({
+    x: marginX,
+    y: tableTop - tableHeight,
+    width: contentWidth,
+    height: tableHeight,
+    color: white,
+    borderColor: cardBorder,
+    borderWidth: 0.9,
+  });
+
+  detailRows.forEach(([label, value], idx) => {
+    const rowY = tableTop - idx * rowH;
+    if (idx % 2 === 0) {
+      page1.drawRectangle({
+        x: marginX + 0.5,
+        y: rowY - rowH + 0.5,
+        width: contentWidth - 1,
+        height: rowH - 1,
+        color: cardBg,
+      });
+    }
+    if (idx > 0) {
+      page1.drawLine({
+        start: { x: marginX, y: rowY },
+        end: { x: marginX + contentWidth, y: rowY },
+        thickness: 0.5,
+        color: cardBorder,
+      });
+    }
+    page1.drawText(label, {
+      x: marginX + 12,
+      y: rowY - 16,
+      size: 11.8,
+      font: boldFont,
+      color: textMuted,
+    });
+    page1.drawText(value, {
+      x: marginX + 175,
+      y: rowY - 16,
+      size: 12,
+      font: boldFont,
+      color: textDark,
+    });
+  });
+
+  p1.setY(tableTop - tableHeight - 18);
 
   if (offer.specialConditions?.trim()) {
-    drawWrapped(`Additional Terms : ${offer.specialConditions.trim()}`, {
-      size: 9.8,
+    p1.drawParagraph(`Additional Terms: ${offer.specialConditions.trim()}`, {
+      size: 11.5,
       color: textMuted,
-      lineGap: 13.5,
-      afterGap: 8,
+      lineHeight: 16.5,
+      afterGap: 10,
     });
   }
 
-  drawWrapped(
+  p1.drawParagraph(
     'At Heal Bharat Services, we believe in innovation, discipline, learning, and performance-driven growth. During your internship/training journey, you will have the opportunity to work on real-world projects, collaborate with teams, and gain valuable industry exposure.',
-    { size: 10.5, lineGap: 15, afterGap: 4 }
+    { size: 12.2, lineHeight: 18, afterGap: 4 }
   );
 
-  // Pages 2–5 are preserved verbatim from the official 6-page Canva template (including
-  // Important Professional Notice, Director signature & ACR-1569 stamp, Roles & Expectations,
-  // Stipend & Document Framework, Academic & Legal Notices, and Partner/Registration logos).
+  // ============================================================================
+  // PAGE 2: IMPORTANT PROFESSIONAL NOTICE (Preserving Director Signature & ACR-1569 Stamp)
+  // ============================================================================
+  const page2 = pages[1];
+  if (page2) {
+    // Clear only the text block above the signature/stamp (y = 435..805)
+    page2.drawRectangle({ x: 14, y: 435, width: 568, height: 370, color: white });
+    const p2 = createPageHelpers(page2, 442);
+    p2.setY(758);
+    p2.drawHeading('IMPORTANT PROFESSIONAL NOTICE', { size: 16, afterGap: 22, underline: true });
+    p2.drawParagraph(
+      'This opportunity is provided under a performance-based evaluation model. Selection into the program does not guarantee fixed stipend, incentives, PPO, employment conversion, or additional company benefits.',
+      { size: 12.5, lineHeight: 19, afterGap: 12 }
+    );
+    p2.drawParagraph(
+      'All rewards, recognitions, and future opportunities are solely dependent upon:',
+      { size: 12.5, bold: true, lineHeight: 18.5, afterGap: 10 }
+    );
+    p2.drawBullets(
+      [
+        'Performance & Productivity',
+        'Learning Ability',
+        'Task Completion Quality',
+        'Discipline & Professional Conduct',
+        'Team Collaboration',
+        'Organizational Requirements',
+      ],
+      { size: 12.5, lineHeight: 18.5, itemGap: 4, afterGap: 12 }
+    );
+    p2.drawParagraph(
+      'We look forward to having you onboard and wish you success in your professional journey with Heal Bharat Services.',
+      { size: 12.5, lineHeight: 19, afterGap: 8 }
+    );
+  }
 
-  // Page 6: Populate Candidate Declaration & Acceptance fields cleanly on the blank lines
+  // ============================================================================
+  // PAGE 3: ROLES, RESPONSIBILITIES & CORPORATE EXPECTATIONS
+  // ============================================================================
+  const page3 = pages[2];
+  if (page3) {
+    page3.drawRectangle({ x: 14, y: 72, width: 568, height: 734, color: white });
+    const p3 = createPageHelpers(page3, 86);
+    p3.setY(762);
+    p3.drawParagraph('HEAL BHARAT SERVICES', {
+      size: 11.5,
+      bold: true,
+      color: accentBlue,
+      afterGap: 4,
+    });
+    p3.drawHeading('Roles, Responsibilities & Corporate Expectations', {
+      size: 18,
+      afterGap: 20,
+      underline: true,
+    });
+    p3.drawParagraph(
+      'As a selected Intern/Trainee, you are expected to maintain high professional standards throughout the internship/training period.',
+      { size: 12.2, lineHeight: 18, afterGap: 10 }
+    );
+
+    p3.drawHeading('PRIMARY RESPONSIBILITIES', { size: 14.5, afterGap: 16 });
+    p3.drawBullets(
+      [
+        'Complete assigned tasks/projects within deadlines',
+        'Maintain regular communication with mentors and reporting managers',
+        'Participate in meetings, reviews, and collaborative sessions',
+        'Follow organizational ethics, professionalism, and company culture',
+        'Respect confidentiality of company data and internal information',
+        'Maintain discipline, punctuality, and active participation',
+        'Submit work reports, assignments, and deliverables as instructed',
+        'Avoid plagiarism, unethical conduct, or misuse of company resources',
+      ],
+      { size: 12, lineHeight: 17.5, itemGap: 2, afterGap: 8 }
+    );
+
+    p3.drawHeading('PERFORMANCE EVALUATION PARAMETERS', { size: 14.5, afterGap: 14 });
+    p3.drawParagraph(
+      'Your progress and eligibility for future opportunities will be assessed based on:',
+      { size: 12, italic: true, color: textMuted, lineHeight: 17, afterGap: 6 }
+    );
+    p3.drawBullets(
+      [
+        'Technical Knowledge & Practical Skills',
+        'Communication & Collaboration',
+        'Attendance & Professional Discipline',
+        'Problem Solving Ability',
+        'Learning Adaptability',
+        'Team Contribution',
+        'Task Completion Quality',
+        'Innovation & Initiative',
+      ],
+      { size: 12, lineHeight: 17.5, itemGap: 2, afterGap: 8 }
+    );
+
+    p3.drawHeading('CORPORATE COMMUNICATION', { size: 14.5, afterGap: 14 });
+    p3.drawParagraph(
+      'Candidates are required to stay active on official communication platforms including:',
+      { size: 12, lineHeight: 17.5, afterGap: 4 }
+    );
+    p3.drawParagraph(
+      'Email  •  WhatsApp  •  Discord  •  Company Portal  •  Internal Communication Channels',
+      { size: 12, bold: true, color: navy, lineHeight: 17.5, afterGap: 8 }
+    );
+    p3.drawParagraph(
+      'Failure to respond to official communication, complete assigned work, or maintain professional standards may impact onboarding continuation and future opportunities.',
+      { size: 12, lineHeight: 17.5, afterGap: 2 }
+    );
+  }
+
+  // ============================================================================
+  // PAGE 4: PERFORMANCE-BASED STIPEND & POLICY FRAMEWORK
+  // ============================================================================
+  const page4 = pages[3];
+  if (page4) {
+    page4.drawRectangle({ x: 14, y: 72, width: 568, height: 734, color: white });
+    const p4 = createPageHelpers(page4, 86);
+    p4.setY(762);
+    p4.drawParagraph('HEAL BHARAT SERVICES', {
+      size: 11.5,
+      bold: true,
+      color: accentBlue,
+      afterGap: 4,
+    });
+    p4.drawHeading('Performance-Based Stipend & Policy Framework', {
+      size: 18,
+      afterGap: 22,
+      underline: true,
+    });
+
+    p4.drawHeading('PERFORMANCE-BASED STIPEND POLICY', { size: 14.5, afterGap: 16 });
+    p4.drawParagraph(
+      'Heal Bharat Services follows a structured performance-based evaluation system.',
+      { size: 12.2, italic: true, color: textMuted, lineHeight: 18, afterGap: 4 }
+    );
+    p4.drawParagraph(
+      'The organization does not guarantee fixed stipends or financial compensation to all candidates. Stipend eligibility depends entirely upon:',
+      { size: 12.2, lineHeight: 18, afterGap: 8 }
+    );
+    p4.drawBullets(
+      [
+        'Performance Evaluation',
+        'Attendance & Participation',
+        'Project Contributions',
+        'Task Completion & Quality',
+        'Communication & Professionalism',
+        'Team Lead / Mentor Assessment',
+        'Organizational Requirements',
+      ],
+      { size: 12, lineHeight: 17.5, itemGap: 3, afterGap: 10 }
+    );
+
+    p4.drawParagraph(
+      'Candidates who fail to meet company expectations, deadlines, guidelines, or quality standards may not be eligible for:',
+      { size: 12.2, lineHeight: 18, afterGap: 8 }
+    );
+    p4.drawBullets(
+      [
+        'Stipend',
+        'Incentives',
+        'Certificates',
+        'Recommendations',
+        'PPO Opportunities',
+        'Future Project Allocations',
+      ],
+      { size: 12, lineHeight: 17.5, itemGap: 3, afterGap: 12 }
+    );
+
+    p4.drawHeading('DOCUMENT VERIFICATION REQUIREMENTS', { size: 14.5, afterGap: 14 });
+    p4.drawParagraph('Selected candidates must submit valid documents including:', {
+      size: 12,
+      italic: true,
+      color: textMuted,
+      lineHeight: 17.5,
+      afterGap: 6,
+    });
+    p4.drawBullets(
+      [
+        'Aadhaar Card',
+        'Academic Marksheet',
+        'Passport Size Photograph',
+        'Additional documents if requested',
+      ],
+      { size: 12, lineHeight: 17.5, itemGap: 2, afterGap: 8 }
+    );
+    p4.drawParagraph(
+      'Submission of fake or misleading information may result in immediate cancellation of onboarding.',
+      { size: 12, bold: true, color: navy, lineHeight: 17.5, afterGap: 2 }
+    );
+  }
+
+  // ============================================================================
+  // PAGE 5: ACADEMIC & LEGAL NOTICES (Preserving Partner & Registration Logos)
+  // ============================================================================
+  const page5 = pages[4];
+  if (page5) {
+    // Clear only the upper text area (y = 308..806) above "Our Project Partners" / "Company Registered"
+    page5.drawRectangle({ x: 14, y: 308, width: 568, height: 498, color: white });
+    const p5 = createPageHelpers(page5, 344);
+    p5.setY(762);
+    p5.drawHeading('ACADEMIC FLEXIBILITY NOTICE', { size: 15, afterGap: 18, underline: true });
+    p5.drawParagraph(
+      'Candidates appearing for college examinations, university activities, or academic commitments may request onboarding flexibility or delayed task allocation after discussion with the HR Department.',
+      { size: 12.5, lineHeight: 18.5, afterGap: 16 }
+    );
+
+    p5.drawHeading('LEGAL & ORGANIZATIONAL NOTICE', { size: 15, afterGap: 16, underline: true });
+    p5.drawParagraph('Heal Bharat Services reserves the right to:', {
+      size: 12.5,
+      bold: true,
+      lineHeight: 18,
+      afterGap: 8,
+    });
+    p5.drawBullets(
+      [
+        'Modify onboarding timelines',
+        'Delay project allocation',
+        'Withdraw onboarding',
+        'Reassign teams/projects',
+        'Revoke benefits or certifications',
+        'Update organizational policies',
+      ],
+      { size: 12.2, lineHeight: 18, itemGap: 3, afterGap: 8 }
+    );
+    p5.drawParagraph(
+      'based on company requirements, verification status, performance evaluation, operational needs, or policy compliance.',
+      { size: 12.2, lineHeight: 18, afterGap: 12 }
+    );
+
+    page5.drawLine({
+      start: { x: marginX, y: p5.getY() },
+      end: { x: marginX + contentWidth, y: p5.getY() },
+      thickness: 0.8,
+      color: cardBorder,
+    });
+    p5.setY(p5.getY() - 18);
+    p5.drawParagraph('Official Policies & Guidelines:', {
+      size: 12.2,
+      bold: true,
+      color: navy,
+      afterGap: 2,
+    });
+    p5.drawParagraph('https://www.healbharatservices.com/#/policies-guidelines', {
+      size: 12,
+      bold: true,
+      color: accentBlue,
+      afterGap: 4,
+    });
+  }
+
+  // ============================================================================
+  // PAGE 6: CANDIDATE DECLARATION & ACCEPTANCE
+  // ============================================================================
   const page6 = pages[5];
   if (page6) {
-    // Fill "I, ____, hereby confirm that:" line
+    page6.drawRectangle({ x: 14, y: 72, width: 568, height: 734, color: white });
+    const p6 = createPageHelpers(page6, 86);
+    p6.setY(762);
+    p6.drawParagraph('HEAL BHARAT SERVICES', {
+      size: 11.5,
+      bold: true,
+      color: accentBlue,
+      afterGap: 4,
+    });
+    p6.drawHeading('Candidate Declaration & Acceptance', {
+      size: 18.5,
+      afterGap: 22,
+      underline: true,
+    });
+
+    p6.drawParagraph(`I, ${offer.candidateFullName}, hereby confirm that:`, {
+      size: 12.5,
+      bold: true,
+      color: navy,
+      lineHeight: 18.5,
+      afterGap: 10,
+    });
+
+    p6.drawBullets(
+      [
+        'I have carefully read and understood all company policies, guidelines, and internship terms.',
+        'I agree to maintain professionalism, confidentiality, discipline, and ethical conduct throughout the internship/training period.',
+        'I understand that this opportunity follows a performance-based model and does not guarantee stipend, employment, incentives, or PPO.',
+        'I understand that onboarding, certifications, project allocations, and organizational benefits are subject to performance evaluation and company policies.',
+        'I confirm that all documents and information submitted by me are genuine and valid.',
+        'I agree to comply with all official instructions and communication shared by Heal Bharat Services.',
+      ],
+      { size: 12, lineHeight: 17.5, itemGap: 6, afterGap: 14 }
+    );
+
+    // Structured Acceptance Sign-off Box
+    const signBoxTop = p6.getY();
+    const signBoxH = 104;
     page6.drawRectangle({
-      x: 41,
-      y: 726,
-      width: 264,
-      height: 14,
-      color: rgb(1, 1, 1),
+      x: marginX,
+      y: signBoxTop - signBoxH,
+      width: contentWidth,
+      height: signBoxH,
+      color: cardBg,
+      borderColor: cardBorder,
+      borderWidth: 0.9,
+    });
+
+    page6.drawText('Candidate Name:', {
+      x: marginX + 14,
+      y: signBoxTop - 24,
+      size: 12,
+      font: boldFont,
+      color: textMuted,
     });
     page6.drawText(offer.candidateFullName, {
-      x: 44,
-      y: 729,
-      size: 10,
+      x: marginX + 165,
+      y: signBoxTop - 24,
+      size: 12,
       font: boldFont,
       color: textDark,
     });
 
-    // Fill Candidate Name line
-    page6.drawText(offer.candidateFullName, {
-      x: 158,
-      y: 453,
-      size: 10,
+    page6.drawText('Candidate Signature:', {
+      x: marginX + 14,
+      y: signBoxTop - 54,
+      size: 12,
       font: boldFont,
-      color: textDark,
+      color: textMuted,
     });
+    page6.drawText(
+      offer.status === 'ACCEPTED' && offer.respondedAt
+        ? `Digitally Accepted (${offer.candidateId})`
+        : '________________________________________',
+      {
+        x: marginX + 165,
+        y: signBoxTop - 54,
+        size: 12,
+        font: offer.status === 'ACCEPTED' ? boldFont : font,
+        color: textDark,
+      }
+    );
 
-    if (offer.status === 'ACCEPTED' && offer.respondedAt) {
-      page6.drawText(`Digitally Accepted (${offer.candidateId})`, {
-        x: 158,
-        y: 420,
-        size: 9.5,
+    page6.drawText('Acceptance Date:', {
+      x: marginX + 14,
+      y: signBoxTop - 84,
+      size: 12,
+      font: boldFont,
+      color: textMuted,
+    });
+    page6.drawText(
+      offer.status === 'ACCEPTED' && offer.respondedAt
+        ? formatOfferDisplayDate(offer.respondedAt)
+        : '________________________________________',
+      {
+        x: marginX + 165,
+        y: signBoxTop - 84,
+        size: 12,
         font,
         color: textDark,
-      });
-      page6.drawText(formatOfferDisplayDate(offer.respondedAt), {
-        x: 158,
-        y: 388,
-        size: 9.5,
-        font,
-        color: textDark,
-      });
-    }
+      }
+    );
+
+    p6.setY(signBoxTop - signBoxH - 22);
+
+    p6.drawParagraph('Authorized By: HR Department, Heal Bharat Services', {
+      size: 12,
+      bold: true,
+      color: navy,
+      afterGap: 4,
+    });
+    p6.drawParagraph(
+      'Official Website: https://www.healbharatservices.com  |  Policies & Guidelines: https://www.healbharatservices.com/#/policies-guidelines',
+      { size: 11, color: textMuted, lineHeight: 16, afterGap: 10 }
+    );
+    p6.drawParagraph(
+      '“Building Future Professionals Through Innovation, Learning & Performance.”',
+      { size: 11.5, italic: true, color: accentBlue, afterGap: 2 }
+    );
   }
 
   const bytes = await doc.save();
