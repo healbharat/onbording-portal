@@ -27,6 +27,7 @@ import { autoAssignStandardOnboardingForCandidate } from '../services/onboarding
 import {
   generateOfferAcceptancePdfBuffer,
   generateOfferPdfBuffer,
+  OFFER_PDF_TEMPLATE_VERSION,
 } from '../services/pdfService.js';
 import {
   assertStorageConfigured,
@@ -277,6 +278,7 @@ offerRouter.post(
         currentVersion: 1,
         storagePath: null,
         documentSha256: null,
+        pdfTemplateVersion: OFFER_PDF_TEMPLATE_VERSION,
         approvedByAdminUid: body.approveBeforeIssue ? req.auth!.uid : null,
         approvedAt: body.approveBeforeIssue ? now : null,
         viewedAt: null,
@@ -511,6 +513,7 @@ offerRouter.post(
         ...(offerUpdates as Partial<OfferLetterData>),
         currentVersion: nextVersion,
         status: 'ISSUED',
+        pdfTemplateVersion: OFFER_PDF_TEMPLATE_VERSION,
         issueDate: now.slice(0, 10),
         respondedAt: null,
         updatedAt: now,
@@ -668,6 +671,77 @@ offerRouter.post(
   }
 );
 
+offerRouter.post(
+  '/admin/offer-letters/:id/regenerate-pdf',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const ref = adminDb.collection('offerLetters').doc(id);
+      const snap = await ref.get();
+      if (!snap.exists) throw Errors.notFound('Offer letter not found');
+
+      const existing = snap.data() as OfferLetterData;
+      if (existing.status === 'ACCEPTED') {
+        throw Errors.conflict('Accepted offer letters are immutable and cannot be regenerated.');
+      }
+      if (existing.status === 'REVOKED' || existing.status === 'DECLINED') {
+        throw Errors.conflict(
+          `Offer letter with status ${existing.status} cannot be regenerated.`
+        );
+      }
+
+      const now = new Date().toISOString();
+      const updatedOffer: OfferLetterData = {
+        ...existing,
+        pdfTemplateVersion: OFFER_PDF_TEMPLATE_VERSION,
+        updatedAt: now,
+      };
+
+      const { buffer, sha256 } = await generateOfferPdfBuffer(updatedOffer);
+      if (isStorageConfigured()) {
+        const storagePath = buildUniqueOfferPdfPath(
+          existing.candidateUid,
+          id,
+          existing.currentVersion
+        );
+        await savePrivateFile(storagePath, buffer, 'application/pdf');
+        updatedOffer.storagePath = storagePath;
+      } else {
+        updatedOffer.storagePath = null;
+      }
+      updatedOffer.documentSha256 = sha256;
+
+      await ref.update({
+        storagePath: updatedOffer.storagePath,
+        documentSha256: updatedOffer.documentSha256,
+        pdfTemplateVersion: OFFER_PDF_TEMPLATE_VERSION,
+        updatedAt: now,
+      });
+
+      await recordAuditLog({
+        eventType: 'OFFER_PDF_REGENERATED',
+        actorUid: req.auth!.uid,
+        actorRole: 'ADMIN',
+        targetUid: existing.candidateUid,
+        action: `Regenerated PDF for offer ${existing.offerReferenceNumber} v${existing.currentVersion} (${OFFER_PDF_TEMPLATE_VERSION})`,
+        requestId: req.requestId,
+        metadata: {
+          offerId: id,
+          version: existing.currentVersion,
+          pdfTemplateVersion: OFFER_PDF_TEMPLATE_VERSION,
+        },
+      });
+
+      const updatedSnap = await ref.get();
+      sendSuccess(res, updatedSnap.data());
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 offerRouter.get(
   '/admin/offer-letters/:id/pdf',
   authenticate,
@@ -696,6 +770,7 @@ offerRouter.get(
       };
 
       res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader(
         'Content-Disposition',
         `inline; filename="${offer.offerReferenceNumber}-v${offer.currentVersion}.pdf"`
@@ -795,6 +870,7 @@ offerRouter.get(
       };
 
       res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader(
         'Content-Disposition',
         `inline; filename="${offer.offerReferenceNumber}.pdf"`

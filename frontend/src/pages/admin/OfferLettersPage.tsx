@@ -152,7 +152,7 @@ export function OfferLettersPage() {
     setPreviewLoading(true);
     setRetryAction(null);
     try {
-      const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${offer.id}/pdf`);
+      const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${offer.id}/pdf?t=${Date.now()}`);
       setPreviewUrl(url);
     } catch (err) {
       setErrorMsg(toFriendlyError(err, 'Failed to load 6-page PDF preview'));
@@ -217,6 +217,32 @@ export function OfferLettersPage() {
     } catch (err) {
       setErrorMsg(toFriendlyError(err, `Failed to ${action} offer`));
       setRetryAction(() => () => void runAction(id, action));
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleRegeneratePdf = async (offer: OfferLetterData) => {
+    if (actionBusyId) return;
+    setActionBusyId(offer.id);
+    setErrorMsg(null);
+    setRetryAction(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<OfferLetterData>(
+        `/admin/offer-letters/${offer.id}/regenerate-pdf`,
+        { method: 'POST' }
+      );
+      setFeedback(
+        `Regenerated 6-page PDF for ${offer.offerReferenceNumber} using latest template (${res.data?.pdfTemplateVersion || 'v3-adaptive-a4'}).`
+      );
+      await queryClient.invalidateQueries({ queryKey: ['admin-offers'] });
+      if (res.data) {
+        await openPreviewModal(res.data);
+      }
+    } catch (err) {
+      setErrorMsg(toFriendlyError(err, 'Failed to regenerate PDF'));
+      setRetryAction(() => () => void handleRegeneratePdf(offer));
     } finally {
       setActionBusyId(null);
     }
@@ -293,7 +319,7 @@ export function OfferLettersPage() {
   }, [offers, statusFilter]);
 
   const openPdf = async (id: string) => {
-    const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${id}/pdf`);
+    const { url } = await fetchAuthorizedBlob(`/admin/offer-letters/${id}/pdf?t=${Date.now()}`);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -431,16 +457,29 @@ export function OfferLettersPage() {
                             PDF
                           </Button>
                           {o.status === 'DRAFT' && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              loading={actionBusyId === o.id}
-                              disabled={Boolean(actionBusyId)}
-                              onClick={() => void runAction(o.id, 'issue')}
-                            >
-                              <Send className="h-3.5 w-3.5" />
-                              Issue
-                            </Button>
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                loading={actionBusyId === o.id}
+                                disabled={Boolean(actionBusyId)}
+                                onClick={() => void handleRegeneratePdf(o)}
+                                title="Regenerate PDF with latest layout template"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                Regenerate PDF
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={actionBusyId === o.id}
+                                disabled={Boolean(actionBusyId)}
+                                onClick={() => void runAction(o.id, 'issue')}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                Issue
+                              </Button>
+                            </>
                           )}
                           {['ISSUED', 'VIEWED'].includes(o.status) && (
                             <Button

@@ -73,6 +73,8 @@ export function createApp() {
       status: 'ok',
       service: 'heal-bharat-workdesk-api',
       version: 'v1',
+      gitCommit: process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || null,
+      pdfTemplateVersion: 'v3-adaptive-a4',
       timestamp: new Date().toISOString(),
     });
   });

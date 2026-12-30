@@ -136,6 +136,7 @@ export interface OfferLetterData {
   currentVersion: number;
   storagePath: string | null;
   documentSha256: string | null;
+  pdfTemplateVersion?: string | null;
   approvedByAdminUid: string | null;
   approvedAt: string | null;
   viewedAt: string | null;
